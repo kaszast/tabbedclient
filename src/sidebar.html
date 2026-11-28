@@ -405,6 +405,10 @@
     };
 
     function sendMsg(payload) {
+      if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function') {
+        window.__TAURI__.core.invoke('ui_ipc', { payload: payload }).catch(() => {});
+        return;
+      }
       const handlers = window.webkit && window.webkit.messageHandlers;
       if (!handlers) return;
       const handler = handlers.tabbedclient || handlers.tabbedClient;

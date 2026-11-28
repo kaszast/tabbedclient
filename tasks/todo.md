@@ -73,3 +73,8 @@
   - [x] `set_javascript_can_open_windows_automatically(True)` bekapcsolása a WebView beállításokban
   - [x] `_on_create_webview` átalakítása: `None` helyett `new_with_related_view` alapú rejtett elnyelő (külső linkeknél) és `ready-to-show` tranziens ablak (belső / `about:blank` pop-upoknál)
   - [x] Verziószám léptetése 1.9-re, új pop-up egységtesztek (`npm test` 8/8 zöld), csomagok újraépítése (`tabbedclient_1.9_all.deb`)
+- [x] Windows telepítőkészlet és natív Tauri v2 multi-webview támogatás (v1.10):
+  - [x] `src-tauri/` kibővítése valódi több-WebView-s WebView2 profil-izolációval (`add_child`, `data_directory`, `ui_ipc`, NSIS/WiX `icon.ico` csomagolás, `1.10.0` SemVer)
+  - [x] GitHub Actions CI munkafolyamat (`.github/workflows/build-windows.yml`) natív `.exe` és `.msi` telepítők fordításához `windows-latest` környezetben
+  - [x] Lokális Windows telepítőkészlet (`Telepites.bat`, `install_windows.ps1`, `uninstall_windows.ps1`, `scripts/windows_installer.nsi`) és továbbfejlesztett `desktop/tabbedclient_windows.py`
+  - [x] Verziószám léptetése 1.10-re, új Windows tesztek (`npm test` 9/9 zöld) és `dist/tabbedclient-1.10-windows-installer.zip` előállítása

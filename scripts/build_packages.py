@@ -29,7 +29,7 @@ def get_project_version() -> str:
                     return str(v).strip()
         except Exception:
             pass
-    return "1.9"
+    return "1.10"
 
 
 VERSION = get_project_version()
@@ -259,40 +259,58 @@ Rendszerkövetelmények (Debian / Ubuntu / Zorin OS / Mint):
     print(f"✓ Létrehozva: {out_tar} ({os.path.getsize(out_tar):,} bájt)")
 
 
-def build_windows_zip():
-    print("[3/3] Windows hordozható .zip csomag készítése...")
-    zip_name = f"tabbedclient-{VERSION}-windows.zip"
-    out_zip = os.path.join(DIST_DIR, zip_name)
+def _copy_windows_payload(win_tmp: str, include_installer: bool = True):
+    """Összekészíti a Windows futtatási és telepítő fájlokat a megadott célkönyvtárba."""
+    for fname in ("TabbedClient.bat", "TabbedClient.vbs", "TabbedClient.ps1", "package.json"):
+        src = os.path.join(BASE_DIR, fname)
+        if os.path.exists(src):
+            shutil.copy2(src, os.path.join(win_tmp, fname))
 
-    win_tmp = os.path.join(BUILD_TMP, f"tabbedclient-{VERSION}-windows")
-    clean_dir(win_tmp)
+    if include_installer:
+        for fname in ("Telepites.bat", "Uninstall_TabbedClient.bat"):
+            src = os.path.join(BASE_DIR, fname)
+            if os.path.exists(src):
+                shutil.copy2(src, os.path.join(win_tmp, fname))
+        os.makedirs(os.path.join(win_tmp, "scripts"), exist_ok=True)
+        for sname in ("install_windows.ps1", "uninstall_windows.ps1"):
+            src = os.path.join(BASE_DIR, "scripts", sname)
+            if os.path.exists(src):
+                shutil.copy2(src, os.path.join(win_tmp, "scripts", sname))
 
-    # Windows indítófájlok
-    shutil.copy2(os.path.join(BASE_DIR, "TabbedClient.bat"), os.path.join(win_tmp, "TabbedClient.bat"))
-    shutil.copy2(os.path.join(BASE_DIR, "TabbedClient.vbs"), os.path.join(win_tmp, "TabbedClient.vbs"))
-    shutil.copy2(os.path.join(BASE_DIR, "TabbedClient.ps1"), os.path.join(win_tmp, "TabbedClient.ps1"))
     shutil.copytree(
         os.path.join(BASE_DIR, "desktop"),
         os.path.join(win_tmp, "desktop"),
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
     shutil.copytree(os.path.join(BASE_DIR, "src"), os.path.join(win_tmp, "src"))
     shutil.copytree(os.path.join(BASE_DIR, "src-tauri", "icons"), os.path.join(win_tmp, "src-tauri", "icons"))
     shutil.copy2(os.path.join(BASE_DIR, "src-tauri", "icons", "icon.ico"), os.path.join(win_tmp, "TabbedClient.ico"))
     copy_project_data(os.path.join(win_tmp, "data"))
 
-    readme_win = """TabbedClient — Hordozható Windows Csomag
-========================================
 
-Indítás Windows alatt:
-1. Kattints duplán a TabbedClient.vbs fájlra (csendes indítás, fekete parancssor nélkül).
-VAGY:
-2. Kattints duplán a TabbedClient.bat fájlra.
+def build_windows_zip():
+    print("[3/4] Windows hordozható .zip csomag készítése...")
+    zip_name = f"tabbedclient-{VERSION}-windows.zip"
+    out_zip = os.path.join(DIST_DIR, zip_name)
 
-Működés:
-- Ha telepítve van a Python (3.9+), a program közvetlenül fut.
-- Ha nincs Python, automatikusan a Windows beépített Microsoft Edge App Mode böngészőjét indítja el külön elszeparált adatprofilokkal.
-- Semmilyen telepítés vagy rendszergazdai jogosultság nem szükséges!
+    win_tmp = os.path.join(BUILD_TMP, f"tabbedclient-{VERSION}-windows")
+    clean_dir(win_tmp)
+    _copy_windows_payload(win_tmp, include_installer=True)
+
+    readme_win = f"""TabbedClient v{VERSION} — Windows Csomag
+=======================================
+
+1. TELEPÍTÉS WINDOWSRA (Start Menü + Asztal ikon + Programok telepítése/törlése):
+   Kattints duplán a Telepites.bat fájlra!
+   (Rendszergazdai jogosultság nélkül települ a %LOCALAPPDATA%\\Programs\\TabbedClient mappába,
+    a fiókjaid és profiljaid pedig a %LOCALAPPDATA%\\TabbedClient könyvtárban maradnak frissítéskor is.)
+
+2. HORDOZHATÓ INDÍTÁS TELEPÍTÉS NÉLKÜL:
+   Kattints duplán a TabbedClient.vbs (csendes indítás) vagy a TabbedClient.bat fájlra.
+
+Natív .exe / .msi telepítő fordítása Windows alatt:
+   cargo tauri build --bundles nsis,msi
+   (vagy a GitHub Actions windows-latest workflow segítségével).
 """
     with open(os.path.join(win_tmp, "README_WINDOWS.txt"), "w", encoding="utf-8") as f:
         f.write(readme_win)
@@ -307,11 +325,64 @@ Működés:
     print(f"✓ Létrehozva: {out_zip} ({os.path.getsize(out_zip):,} bájt)")
 
 
+def build_windows_installer_kit():
+    print("[4/4] Windows telepítőkészlet csomagolása...")
+    inst_zip_name = f"tabbedclient-{VERSION}-windows-installer.zip"
+    out_inst_zip = os.path.join(DIST_DIR, inst_zip_name)
+
+    inst_tmp = os.path.join(BUILD_TMP, f"tabbedclient-{VERSION}-windows-installer")
+    clean_dir(inst_tmp)
+    _copy_windows_payload(inst_tmp, include_installer=True)
+
+    with open(os.path.join(inst_tmp, "TELEPITES_OLVASS_EL.txt"), "w", encoding="utf-8") as f:
+        f.write(f"""TabbedClient v{VERSION} — Windows Telepítőkészlet
+================================================
+
+Telepítés:
+1. Csomagold ki a ZIP fájlt egy ideiglenes mappába.
+2. Kattints duplán a Telepites.bat fájlra!
+
+Mit csinál a telepítő?
+- Telepíti az alkalmazást a %LOCALAPPDATA%\\Programs\\TabbedClient mappába.
+- Megőrzi a korábbi beállításokat és fiókokat (%LOCALAPPDATA%\\TabbedClient).
+- Létrehozza a Start Menü és az Asztal parancsikonokat a TabbedClient ikonnal.
+- Regisztrálja az alkalmazást a Windows Telepített alkalmazások listájában (eltávolításhoz).
+""")
+
+    with zipfile.ZipFile(out_inst_zip, "w", zipfile.ZIP_DEFLATED) as zipf:
+        for root, _, files in os.walk(inst_tmp):
+            for file in files:
+                abs_path = os.path.join(root, file)
+                rel_path = os.path.relpath(abs_path, inst_tmp)
+                zipf.write(abs_path, rel_path)
+
+    print(f"✓ Létrehozva: {out_inst_zip} ({os.path.getsize(out_inst_zip):,} bájt)")
+
+    # Opcionális natív .exe telepítő fordítás, ha makensis (NSIS) telepítve van a gépen
+    makensis_bin = shutil.which("makensis")
+    nsi_script = os.path.join(BASE_DIR, "scripts", "windows_installer.nsi")
+    if makensis_bin and os.path.exists(nsi_script):
+        res = subprocess.run(
+            [makensis_bin, f"-DVERSION={VERSION}", nsi_script],
+            cwd=os.path.join(BASE_DIR, "scripts"),
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            exe_out = os.path.join(DIST_DIR, f"TabbedClient-Setup-{VERSION}.exe")
+            print(f"✓ NSIS Windows telepítő elkészült: {exe_out} ({os.path.getsize(exe_out):,} bájt)")
+        else:
+            print(f"[Figyelmeztetés] NSIS fordítás sikertelen: {res.stderr}", file=sys.stderr)
+    else:
+        print("ℹ Megjegyzés: makensis (NSIS) nincs telepítve ezen a Linux gépen; natív .exe/.msi a GitHub Actions workflow-val fordítható.")
+
+
 def main():
     os.makedirs(DIST_DIR, exist_ok=True)
     build_linux_deb()
     build_linux_tar()
     build_windows_zip()
+    build_windows_installer_kit()
     # Ideiglenes fájlok takarítása
     if os.path.exists(BUILD_TMP):
         shutil.rmtree(BUILD_TMP)

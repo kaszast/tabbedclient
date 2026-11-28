@@ -2,116 +2,1168 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::{NewWindowResponse, WebviewBuilder, WebviewWindowBuilder};
+use tauri::window::WindowBuilder;
 use tauri::{
-    menu::{Menu, MenuItem},
-    tray::{TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager, WindowEvent,
+    AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Url, Webview, WebviewUrl,
+    Window, WindowEvent,
 };
 
+const APP_VERSION: &str = "1.10";
+const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
+const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
+static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
-struct SwitchTabPayload {
-    tab_id: String,
-    url: String,
-    profile_id: String,
+#[serde(rename_all = "camelCase")]
+struct AppSettings {
+    #[serde(default = "default_theme")]
+    theme: String,
+    #[serde(default)]
+    sidebar_collapsed: bool,
+    #[serde(default = "default_true")]
+    minimize_to_tray_on_close: bool,
+    #[serde(default)]
+    start_minimized: bool,
+    #[serde(default = "default_true")]
+    hardware_acceleration: bool,
 }
 
-#[derive(Default)]
-struct AppState {
-    current_tab: Mutex<Option<SwitchTabPayload>>,
-    config: Mutex<Option<serde_json::Value>>,
-}
-
-#[tauri::command]
-fn switch_tab(tab_id: String, url: String, profile_id: String, state: tauri::State<AppState>) -> Result<String, String> {
-    let payload = SwitchTabPayload {
-        tab_id: tab_id.clone(),
-        url: url.clone(),
-        profile_id: profile_id.clone(),
-    };
-    let mut current = state.current_tab.lock().unwrap();
-    *current = Some(payload);
-    println!("[TabbedClient] Fülváltás: {} -> {} (profil: {})", tab_id, url, profile_id);
-    Ok("OK".into())
-}
-
-#[tauri::command]
-fn update_config(config: serde_json::Value, state: tauri::State<AppState>) -> Result<String, String> {
-    let mut cfg = state.config.lock().unwrap();
-    *cfg = Some(config.clone());
-    let _ = std::fs::create_dir_all("data");
-    let _ = std::fs::write("data/config.json", serde_json::to_string_pretty(&config).unwrap_or_default());
-    Ok("OK".into())
-}
-
-#[tauri::command]
-fn get_config() -> Result<serde_json::Value, String> {
-    if let Ok(content) = std::fs::read_to_string("data/config.json") {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&content) {
-            return Ok(val);
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: default_theme(),
+            sidebar_collapsed: false,
+            minimize_to_tray_on_close: true,
+            start_minimized: false,
+            hardware_acceleration: true,
         }
     }
-    Ok(serde_json::json!({
-        "version": "1.0.0",
-        "settings": {
-            "theme": "slate",
-            "sidebarCollapsed": false,
-            "minimizeToTrayOnClose": true,
-            "startMinimized": false,
-            "hardwareAcceleration": true
-        },
-        "profiles": [
-            { "id": "default", "name": "Alapértelmezett" },
-            { "id": "work", "name": "Munkahelyi" },
-            { "id": "personal", "name": "Magán" }
-        ],
-        "tabs": []
-    }))
+}
+
+fn default_theme() -> String {
+    "slate".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct TabItem {
+    id: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    name: String,
+    url: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default = "default_profile")]
+    profile: String,
+    #[serde(default = "default_profile")]
+    profile_id: String,
+    #[serde(default = "default_true")]
+    notifications_enabled: bool,
+    #[serde(default)]
+    unread_count: u32,
+    #[serde(default)]
+    order: usize,
+    #[serde(default)]
+    favicon: String,
+    #[serde(default)]
+    favicon_url: String,
+}
+
+fn default_profile() -> String {
+    "default".to_string()
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct AppConfig {
+    #[serde(default = "default_version")]
+    version: String,
+    #[serde(default = "default_theme")]
+    theme: String,
+    #[serde(default)]
+    sidebar_collapsed: bool,
+    #[serde(default)]
+    active_tab_id: Option<String>,
+    #[serde(default)]
+    settings: AppSettings,
+    #[serde(default)]
+    tabs: Vec<TabItem>,
+}
+
+fn default_version() -> String {
+    APP_VERSION.to_string()
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        let tabs = vec![
+            TabItem {
+                id: "tab-gmail".into(),
+                title: "Gmail".into(),
+                name: "Gmail".into(),
+                url: "https://mail.google.com".into(),
+                icon: "gmail".into(),
+                profile: "personal".into(),
+                profile_id: "personal".into(),
+                notifications_enabled: true,
+                unread_count: 0,
+                order: 0,
+                favicon: String::new(),
+                favicon_url: "https://mail.google.com/favicon.ico".into(),
+            },
+            TabItem {
+                id: "tab-slack".into(),
+                title: "Slack".into(),
+                name: "Slack".into(),
+                url: "https://app.slack.com/client".into(),
+                icon: "slack".into(),
+                profile: "work".into(),
+                profile_id: "work".into(),
+                notifications_enabled: true,
+                unread_count: 0,
+                order: 1,
+                favicon: String::new(),
+                favicon_url: "https://app.slack.com/favicon.ico".into(),
+            },
+            TabItem {
+                id: "tab-whatsapp".into(),
+                title: "WhatsApp Web".into(),
+                name: "WhatsApp Web".into(),
+                url: "https://web.whatsapp.com".into(),
+                icon: "whatsapp".into(),
+                profile: "personal".into(),
+                profile_id: "personal".into(),
+                notifications_enabled: true,
+                unread_count: 0,
+                order: 2,
+                favicon: String::new(),
+                favicon_url: "https://web.whatsapp.com/favicon.ico".into(),
+            },
+            TabItem {
+                id: "tab-telegram".into(),
+                title: "Telegram".into(),
+                name: "Telegram".into(),
+                url: "https://web.telegram.org".into(),
+                icon: "telegram".into(),
+                profile: "personal".into(),
+                profile_id: "personal".into(),
+                notifications_enabled: true,
+                unread_count: 0,
+                order: 3,
+                favicon: String::new(),
+                favicon_url: "https://web.telegram.org/favicon.ico".into(),
+            },
+            TabItem {
+                id: "tab-calendar".into(),
+                title: "Google Naptár".into(),
+                name: "Google Naptár".into(),
+                url: "https://calendar.google.com".into(),
+                icon: "calendar".into(),
+                profile: "work".into(),
+                profile_id: "work".into(),
+                notifications_enabled: true,
+                unread_count: 0,
+                order: 4,
+                favicon: String::new(),
+                favicon_url: "https://calendar.google.com/favicon.ico".into(),
+            },
+            TabItem {
+                id: "tab-notion".into(),
+                title: "Notion Docs".into(),
+                name: "Notion Docs".into(),
+                url: "https://www.notion.so".into(),
+                icon: "notion".into(),
+                profile: "work".into(),
+                profile_id: "work".into(),
+                notifications_enabled: true,
+                unread_count: 0,
+                order: 5,
+                favicon: String::new(),
+                favicon_url: "https://www.notion.so/favicon.ico".into(),
+            },
+        ];
+        Self {
+            version: APP_VERSION.to_string(),
+            theme: "slate".to_string(),
+            sidebar_collapsed: false,
+            active_tab_id: Some("home".to_string()),
+            settings: AppSettings::default(),
+            tabs,
+        }
+    }
+}
+
+struct AppState {
+    config: Mutex<AppConfig>,
+    config_path: Mutex<PathBuf>,
+    profiles_dir: Mutex<PathBuf>,
+    created_tabs: Mutex<HashSet<String>>,
+    welcome_view: Mutex<String>,
+    context_tab_id: Mutex<Option<String>>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            config: Mutex::new(AppConfig::default()),
+            config_path: Mutex::new(PathBuf::from("config.json")),
+            profiles_dir: Mutex::new(PathBuf::from("profiles")),
+            created_tabs: Mutex::new(HashSet::new()),
+            welcome_view: Mutex::new("dashboard".to_string()),
+            context_tab_id: Mutex::new(None),
+        }
+    }
+}
+
+fn webview_label_for_tab(tab_id: &str) -> String {
+    let clean: String = tab_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    format!("tabwv-{}", clean)
+}
+
+fn save_config_to_disk(state: &AppState) {
+    let cfg = state.config.lock().unwrap().clone();
+    let path = state.config_path.lock().unwrap().clone();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json_str) = serde_json::to_string_pretty(&cfg) {
+        let _ = std::fs::write(path, json_str);
+    }
+}
+
+fn load_or_init_config(config_path: &PathBuf) -> AppConfig {
+    if let Ok(raw) = std::fs::read_to_string(config_path) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw) {
+            cfg.version = APP_VERSION.to_string();
+            for (idx, t) in cfg.tabs.iter_mut().enumerate() {
+                t.order = idx;
+                t.unread_count = 0;
+                if t.title.is_empty() && !t.name.is_empty() {
+                    t.title = t.name.clone();
+                }
+                if t.name.is_empty() && !t.title.is_empty() {
+                    t.name = t.title.clone();
+                }
+                if t.profile_id.is_empty() {
+                    t.profile_id = t.profile.clone();
+                }
+            }
+            return cfg;
+        }
+    }
+    AppConfig::default()
+}
+
+fn get_logical_window_size<R: Runtime>(win: &Window<R>) -> (f64, f64) {
+    let scale = win.scale_factor().unwrap_or(1.0);
+    if let Ok(phys) = win.inner_size() {
+        let logical = phys.to_logical::<f64>(scale);
+        return (logical.width.max(360.0), logical.height.max(300.0));
+    }
+    (1280.0, 840.0)
+}
+
+fn layout_all_webviews<R: Runtime>(app: &AppHandle<R>) {
+    let Some(win) = app.get_window("main") else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let collapsed = {
+        let cfg = state.config.lock().unwrap();
+        cfg.sidebar_collapsed || cfg.settings.sidebar_collapsed
+    };
+    let sidebar_w = if collapsed {
+        SIDEBAR_WIDTH_COLLAPSED
+    } else {
+        SIDEBAR_WIDTH_EXPANDED
+    };
+    let (win_w, win_h) = get_logical_window_size(&win);
+    let content_w = (win_w - sidebar_w).max(120.0);
+
+    if let Some(sb) = app.get_webview("sidebar") {
+        let _ = sb.set_bounds(Rect {
+            position: LogicalPosition::new(0.0, 0.0).into(),
+            size: LogicalSize::new(sidebar_w, win_h).into(),
+        });
+    }
+    let content_rect = Rect {
+        position: LogicalPosition::new(sidebar_w, 0.0).into(),
+        size: LogicalSize::new(content_w, win_h).into(),
+    };
+    if let Some(wl) = app.get_webview("welcome") {
+        let _ = wl.set_bounds(content_rect);
+    }
+    let created = state.created_tabs.lock().unwrap().clone();
+    for tab_id in created {
+        if let Some(wv) = app.get_webview(&webview_label_for_tab(&tab_id)) {
+            let _ = wv.set_bounds(content_rect);
+        }
+    }
+}
+
+fn sync_all_views<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<AppState>();
+    let payload = {
+        let cfg = state.config.lock().unwrap();
+        let view = state.welcome_view.lock().unwrap().clone();
+        json!({
+            "version": APP_VERSION,
+            "theme": cfg.theme,
+            "sidebarCollapsed": cfg.sidebar_collapsed,
+            "activeTabId": cfg.active_tab_id.clone().unwrap_or_else(|| "home".to_string()),
+            "settings": cfg.settings,
+            "tabs": cfg.tabs,
+            "view": view
+        })
+    };
+    if let Ok(serialized) = serde_json::to_string(&payload) {
+        let js = format!("if(window.syncFromBackend){{window.syncFromBackend({});}}", serialized);
+        if let Some(sb) = app.get_webview("sidebar") {
+            let _ = sb.eval(&js);
+        }
+        if let Some(wl) = app.get_webview("welcome") {
+            let _ = wl.eval(&js);
+        }
+    }
+}
+
+fn is_auth_or_login_url(uri: &str) -> bool {
+    let lower = uri.to_lowercase();
+    let Ok(parsed) = Url::parse(&lower) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or("");
+    let path = parsed.path();
+    if host.contains("fbsbx.com") || path.contains("maw_proxy_page") {
+        return true;
+    }
+    let auth_hosts = [
+        "accounts.google.",
+        "login.microsoftonline.",
+        "login.live.",
+        "appleid.apple.",
+        "auth.slack.",
+        "auth0.",
+        "okta.",
+        "identity.",
+        "cas.",
+        "sso.",
+        "msftauth.net",
+        "msauth.net",
+    ];
+    if auth_hosts.iter().any(|h| host.contains(h)) {
+        return true;
+    }
+    let auth_paths = [
+        "/oauth",
+        "/oauth2",
+        "/saml",
+        "/sso",
+        "/login",
+        "/signin",
+        "/auth",
+        "/authenticate",
+        "/session",
+        "/checkpoint",
+    ];
+    auth_paths.iter().any(|p| path.starts_with(p) || path.contains(p))
+}
+
+fn extract_real_target_url(uri: &str) -> String {
+    if let Ok(parsed) = Url::parse(uri) {
+        let host = parsed.host_str().unwrap_or("").to_lowercase();
+        let path = parsed.path().to_lowercase();
+        let is_redirector = (host.contains("google.") && path == "/url")
+            || host.starts_with("l.messenger.")
+            || host.starts_with("l.facebook.")
+            || host.starts_with("lm.facebook.")
+            || host.contains("safelinks.protection.outlook.com");
+        if is_redirector {
+            for (k, v) in parsed.query_pairs() {
+                if (k == "q" || k == "u" || k == "url" || k == "target")
+                    && (v.starts_with("http://") || v.starts_with("https://"))
+                {
+                    return v.to_string();
+                }
+            }
+        }
+    }
+    uri.to_string()
+}
+
+fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
+    let real_target = extract_real_target_url(target_uri);
+    let Ok(parsed_target) = Url::parse(&real_target) else {
+        return false;
+    };
+    let scheme = parsed_target.scheme().to_lowercase();
+    if scheme.is_empty() || matches!(scheme.as_str(), "javascript" | "about" | "data" | "blob" | "file" | "tauri") {
+        return false;
+    }
+    if scheme != "http" && scheme != "https" {
+        return !matches!(scheme.as_str(), "tg" | "tel" | "sms");
+    }
+    if is_auth_or_login_url(&real_target) {
+        return false;
+    }
+    let Ok(parsed_base) = Url::parse(tab_base_url) else {
+        return false;
+    };
+    let base_host = parsed_base.host_str().unwrap_or("").to_lowercase();
+    let target_host = parsed_target.host_str().unwrap_or("").to_lowercase();
+    let target_path = parsed_target.path().to_lowercase();
+
+    if base_host.is_empty() || target_host.is_empty() {
+        return false;
+    }
+    if base_host.contains("messenger.com") || base_host == "m.me" {
+        if target_host.contains("facebook.com") || target_host.contains("fb.com") || target_host.contains("fb.me") {
+            return true;
+        }
+        if ["/events", "/groups", "/pages", "/watch", "/marketplace", "/photo", "/permalink", "/story"]
+            .iter()
+            .any(|p| target_path.starts_with(p))
+        {
+            return true;
+        }
+    }
+    if target_host == base_host {
+        return false;
+    }
+    let same_google = (base_host.ends_with("google.com") || base_host.ends_with("gmail.com"))
+        && (target_host.ends_with("google.com") || target_host.ends_with("gstatic.com") || target_host.ends_with("googleusercontent.com"));
+    if same_google {
+        return false;
+    }
+    let same_meta = (base_host.contains("facebook.com") || base_host.contains("messenger.com") || base_host.contains("whatsapp.com"))
+        && (target_host.contains("fbsbx.com") || target_host.contains("fbcdn.net"));
+    if same_meta {
+        return false;
+    }
+    let parts_base: Vec<&str> = base_host.split('.').collect();
+    let parts_tgt: Vec<&str> = target_host.split('.').collect();
+    if parts_base.len() >= 2 && parts_tgt.len() >= 2 {
+        let root_b = format!("{}.{}", parts_base[parts_base.len() - 2], parts_base[parts_base.len() - 1]);
+        let root_t = format!("{}.{}", parts_tgt[parts_tgt.len() - 2], parts_tgt[parts_tgt.len() - 1]);
+        if root_b == root_t {
+            return false;
+        }
+    }
+    true
+}
+
+fn open_external_url(url: &str) {
+    let real_url = extract_real_target_url(url);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", &real_url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&real_url).spawn();
+    }
+}
+
+fn extract_unread_count_from_title(title: &str) -> u32 {
+    let trimmed = title.trim();
+    if let Some(rest) = trimmed.strip_prefix('(') {
+        if let Some(end) = rest.find(')') {
+            let num_part = rest[..end].trim().trim_end_matches('+');
+            if let Ok(n) = num_part.parse::<u32>() {
+                if n <= 9999 {
+                    return n;
+                }
+            }
+        }
+    }
+    if trimmed.contains("Beérkező levelek") || trimmed.contains("Inbox") {
+        if let Some(start) = trimmed.rfind('(') {
+            if let Some(end) = trimmed[start + 1..].find(')') {
+                let inner = trimmed[start + 1..start + 1 + end].trim().trim_end_matches('+');
+                if let Ok(n) = inner.parse::<u32>() {
+                    if n <= 9999 {
+                        return n;
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+fn resolve_service_icon(title: &str, url: &str, existing: &str) -> String {
+    if !existing.is_empty() && existing != "globe" {
+        return existing.to_string();
+    }
+    let combined = format!("{} {}", title, url).to_lowercase();
+    for (kw, icon) in [
+        ("gmail", "gmail"),
+        ("mail.google", "gmail"),
+        ("calendar", "calendar"),
+        ("naptár", "calendar"),
+        ("messenger", "messenger"),
+        ("m.me", "messenger"),
+        ("slack", "slack"),
+        ("teams", "teams"),
+        ("telegram", "telegram"),
+        ("t.me", "telegram"),
+        ("discord", "discord"),
+        ("whatsapp", "whatsapp"),
+        ("notion", "notion"),
+        ("trello", "trello"),
+    ] {
+        if combined.contains(kw) {
+            return icon.to_string();
+        }
+    }
+    if existing.is_empty() {
+        "globe".to_string()
+    } else {
+        existing.to_string()
+    }
+}
+
+fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
+    let label = webview_label_for_tab(&tab.id);
+    if app.get_webview(&label).is_some() {
+        return;
+    }
+    let Some(win) = app.get_window("main") else {
+        return;
+    };
+    let Ok(parsed_url) = Url::parse(&tab.url) else {
+        return;
+    };
+
+    let state = app.state::<AppState>();
+    let profiles_dir = state.profiles_dir.lock().unwrap().clone();
+    let profile_id = if tab.profile_id.is_empty() {
+        tab.profile.clone()
+    } else {
+        tab.profile_id.clone()
+    };
+    let data_dir = profiles_dir.join(if profile_id.is_empty() { "default" } else { &profile_id });
+    let _ = std::fs::create_dir_all(&data_dir);
+
+    let tab_id_nav = tab.id.clone();
+    let base_url_nav = tab.url.clone();
+    let base_url_popup = tab.url.clone();
+    let tab_id_title = tab.id.clone();
+    let app_handle_title = app.clone();
+    let app_handle_popup = app.clone();
+    let data_dir_popup = data_dir.clone();
+
+    let builder = WebviewBuilder::new(label.clone(), WebviewUrl::External(parsed_url))
+        .data_directory(data_dir)
+        .on_navigation(move |target_url| {
+            let s = target_url.as_str();
+            if is_external_link(&base_url_nav, s) {
+                open_external_url(s);
+                return false;
+            }
+            let _ = &tab_id_nav;
+            true
+        })
+        .on_new_window(move |url, features| {
+            let url_str = url.as_str();
+            if !url_str.is_empty()
+                && !url_str.starts_with("about:")
+                && !url_str.starts_with("javascript:")
+                && is_external_link(&base_url_popup, url_str)
+            {
+                open_external_url(url_str);
+                return NewWindowResponse::Deny;
+            }
+            let pid = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let popup_label = format!("popup-{}", pid);
+            let base_inner = base_url_popup.clone();
+            let mut popup_builder =
+                WebviewWindowBuilder::new(&app_handle_popup, popup_label, WebviewUrl::External(url))
+                    .data_directory(data_dir_popup.clone())
+                    .window_features(features)
+                    .on_navigation(move |u| {
+                        let us = u.as_str();
+                        if is_external_link(&base_inner, us) {
+                            open_external_url(us);
+                            return false;
+                        }
+                        true
+                    });
+            if let Some(main_win) = app_handle_popup.get_window("main") {
+                let _ = &main_win;
+            }
+            popup_builder = popup_builder.title("TabbedClient");
+            match popup_builder.build() {
+                Ok(popup_win) => NewWindowResponse::Create { window: popup_win },
+                Err(_) => NewWindowResponse::Allow,
+            }
+        })
+        .on_document_title_changed(move |_wv: Webview<R>, title: String| {
+            let count = extract_unread_count_from_title(&title);
+            let st = app_handle_title.state::<AppState>();
+            let mut changed = false;
+            {
+                let mut cfg = st.config.lock().unwrap();
+                if let Some(t) = cfg.tabs.iter_mut().find(|t| t.id == tab_id_title) {
+                    let effective = if t.notifications_enabled { count } else { 0 };
+                    if t.unread_count != effective {
+                        t.unread_count = effective;
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                sync_all_views(&app_handle_title);
+            }
+        });
+
+    let collapsed = {
+        let cfg = state.config.lock().unwrap();
+        cfg.sidebar_collapsed || cfg.settings.sidebar_collapsed
+    };
+    let sidebar_w = if collapsed {
+        SIDEBAR_WIDTH_COLLAPSED
+    } else {
+        SIDEBAR_WIDTH_EXPANDED
+    };
+    let (win_w, win_h) = get_logical_window_size(&win);
+    let content_w = (win_w - sidebar_w).max(120.0);
+
+    if let Ok(wv) = win.add_child(
+        builder,
+        LogicalPosition::new(sidebar_w, 0.0),
+        LogicalSize::new(content_w, win_h),
+    ) {
+        let _ = wv.set_visible(false);
+        state.created_tabs.lock().unwrap().insert(tab.id.clone());
+    }
+}
+
+fn switch_to_tab<R: Runtime>(app: &AppHandle<R>, target_id: &str) {
+    let state = app.state::<AppState>();
+    let target_tab = {
+        let mut cfg = state.config.lock().unwrap();
+        if target_id == "home" {
+            cfg.active_tab_id = Some("home".to_string());
+            None
+        } else {
+            let found = cfg.tabs.iter().find(|t| t.id == target_id).cloned();
+            if found.is_some() {
+                cfg.active_tab_id = Some(target_id.to_string());
+            } else {
+                cfg.active_tab_id = Some("home".to_string());
+            }
+            found
+        }
+    };
+
+    if let Some(ref tab) = target_tab {
+        ensure_tab_webview(app, tab);
+    }
+
+    let created = state.created_tabs.lock().unwrap().clone();
+    let is_home = target_tab.is_none();
+
+    if let Some(wl) = app.get_webview("welcome") {
+        let _ = wl.set_visible(is_home);
+    }
+    for tid in created {
+        if let Some(wv) = app.get_webview(&webview_label_for_tab(&tid)) {
+            let show = target_tab.as_ref().map(|t| t.id == tid).unwrap_or(false);
+            let _ = wv.set_visible(show);
+        }
+    }
+
+    if let Some(win) = app.get_window("main") {
+        let title = match &target_tab {
+            Some(t) => format!("{} — TabbedClient", if t.title.is_empty() { &t.name } else { &t.title }),
+            None => format!("TabbedClient v{}", APP_VERSION),
+        };
+        let _ = win.set_title(&title);
+    }
+
+    save_config_to_disk(&state);
+    sync_all_views(app);
+}
+
+fn show_welcome_modal<R: Runtime>(app: &AppHandle<R>, view_name: &str) {
+    let state = app.state::<AppState>();
+    *state.welcome_view.lock().unwrap() = view_name.to_string();
+    switch_to_tab(app, "home");
+}
+
+fn show_sidebar_context_menu<R: Runtime>(app: &AppHandle<R>, tab_id: &str) {
+    let Some(win) = app.get_window("main") else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    *state.context_tab_id.lock().unwrap() = Some(tab_id.to_string());
+
+    let (has_service, is_muted, idx, total) = {
+        let cfg = state.config.lock().unwrap();
+        if tab_id == "home" {
+            (false, false, 0usize, cfg.tabs.len())
+        } else if let Some((i, t)) = cfg.tabs.iter().enumerate().find(|(_, t)| t.id == tab_id) {
+            (true, !t.notifications_enabled, i, cfg.tabs.len())
+        } else {
+            (false, false, 0usize, cfg.tabs.len())
+        }
+    };
+
+    let Ok(item_home) = MenuItem::with_id(app, "ctx_home", "Kezdőlap", true, None::<&str>) else { return; };
+    let Ok(item_reset) = MenuItem::with_id(app, "ctx_reset", "Visszatérés a kezdőoldalra", has_service, None::<&str>) else { return; };
+    let Ok(item_reload) = MenuItem::with_id(app, "ctx_reload", "Frissítés", has_service, None::<&str>) else { return; };
+    let mute_label = if is_muted { "Értesítések engedélyezése" } else { "Értesítések némítása" };
+    let Ok(item_mute) = MenuItem::with_id(app, "ctx_mute", mute_label, has_service, None::<&str>) else { return; };
+    let Ok(item_up) = MenuItem::with_id(app, "ctx_up", "Mozgatás feljebb", has_service && idx > 0, None::<&str>) else { return; };
+    let Ok(item_down) = MenuItem::with_id(app, "ctx_down", "Mozgatás lejjebb", has_service && idx + 1 < total, None::<&str>) else { return; };
+    let Ok(sep) = PredefinedMenuItem::separator(app) else { return; };
+    let Ok(item_del) = MenuItem::with_id(app, "ctx_delete", "Szolgáltatás törlése", has_service, None::<&str>) else { return; };
+
+    if let Ok(menu) = Menu::with_items(app, &[&item_home, &item_reset, &item_reload, &item_mute, &item_up, &item_down, &sep, &item_del]) {
+        let _ = win.popup_menu(&menu);
+    }
+}
+
+#[tauri::command]
+async fn ui_ipc(app: AppHandle, payload: Value) -> Result<(), String> {
+    let msg_type = payload.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let state = app.state::<AppState>();
+
+    match msg_type {
+        "SIDEBAR_READY" | "WELCOME_READY" => {
+            sync_all_views(&app);
+        }
+        "SET_COLLAPSED" => {
+            let collapsed = payload.get("collapsed").and_then(|v| v.as_bool()).unwrap_or(false);
+            {
+                let mut cfg = state.config.lock().unwrap();
+                cfg.sidebar_collapsed = collapsed;
+                cfg.settings.sidebar_collapsed = collapsed;
+            }
+            save_config_to_disk(&state);
+            layout_all_webviews(&app);
+            sync_all_views(&app);
+        }
+        "SET_THEME" => {
+            if let Some(theme) = payload.get("theme").and_then(|v| v.as_str()) {
+                {
+                    let mut cfg = state.config.lock().unwrap();
+                    cfg.theme = theme.to_string();
+                    cfg.settings.theme = theme.to_string();
+                }
+                save_config_to_disk(&state);
+                sync_all_views(&app);
+            }
+        }
+        "SET_SETTINGS" => {
+            if let Some(settings_obj) = payload.get("settings").and_then(|v| v.as_object()) {
+                {
+                    let mut cfg = state.config.lock().unwrap();
+                    if let Some(v) = settings_obj.get("minimizeToTrayOnClose").and_then(|x| x.as_bool()) {
+                        cfg.settings.minimize_to_tray_on_close = v;
+                    }
+                    if let Some(v) = settings_obj.get("startMinimized").and_then(|x| x.as_bool()) {
+                        cfg.settings.start_minimized = v;
+                    }
+                    if let Some(t) = settings_obj.get("theme").and_then(|x| x.as_str()) {
+                        cfg.theme = t.to_string();
+                        cfg.settings.theme = t.to_string();
+                    }
+                    if let Some(c) = settings_obj.get("sidebarCollapsed").and_then(|x| x.as_bool()) {
+                        cfg.sidebar_collapsed = c;
+                        cfg.settings.sidebar_collapsed = c;
+                    }
+                }
+                save_config_to_disk(&state);
+                layout_all_webviews(&app);
+                sync_all_views(&app);
+            }
+        }
+        "OPEN_ADD_TAB" => show_welcome_modal(&app, "add-tab"),
+        "OPEN_SETTINGS" => show_welcome_modal(&app, "settings"),
+        "CANCEL_MODAL" => {
+            *state.welcome_view.lock().unwrap() = "dashboard".to_string();
+            sync_all_views(&app);
+        }
+        "SWITCH_TAB" => {
+            let tab_id = payload
+                .get("id")
+                .or_else(|| payload.get("tabId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("home");
+            *state.welcome_view.lock().unwrap() = "dashboard".to_string();
+            switch_to_tab(&app, tab_id);
+        }
+        "RELOAD_TAB" => {
+            if let Some(tid) = payload.get("id").or_else(|| payload.get("tabId")).and_then(|v| v.as_str()) {
+                if let Some(wv) = app.get_webview(&webview_label_for_tab(tid)) {
+                    let _ = wv.eval("window.location.reload();");
+                }
+            }
+        }
+        "RESET_TAB_URL" => {
+            if let Some(tid) = payload.get("id").or_else(|| payload.get("tabId")).and_then(|v| v.as_str()) {
+                let url_opt = state.config.lock().unwrap().tabs.iter().find(|t| t.id == tid).map(|t| t.url.clone());
+                if let Some(u) = url_opt {
+                    if let Ok(parsed) = Url::parse(&u) {
+                        if let Some(wv) = app.get_webview(&webview_label_for_tab(tid)) {
+                            let _ = wv.navigate(parsed);
+                        }
+                    }
+                }
+            }
+        }
+        "SHOW_CONTEXT_MENU" => {
+            let tid = payload
+                .get("id")
+                .or_else(|| payload.get("tabId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("home");
+            show_sidebar_context_menu(&app, tid);
+        }
+        "TOGGLE_MUTE" => {
+            if let Some(tid) = payload.get("id").or_else(|| payload.get("tabId")).and_then(|v| v.as_str()) {
+                {
+                    let mut cfg = state.config.lock().unwrap();
+                    if let Some(t) = cfg.tabs.iter_mut().find(|t| t.id == tid) {
+                        t.notifications_enabled = !t.notifications_enabled;
+                        if !t.notifications_enabled {
+                            t.unread_count = 0;
+                        }
+                    }
+                }
+                save_config_to_disk(&state);
+                sync_all_views(&app);
+            }
+        }
+        "MOVE_TAB" => {
+            if let Some(tid) = payload.get("id").or_else(|| payload.get("tabId")).and_then(|v| v.as_str()) {
+                let dir = payload.get("direction").and_then(|v| v.as_i64()).unwrap_or(0);
+                {
+                    let mut cfg = state.config.lock().unwrap();
+                    if let Some(idx) = cfg.tabs.iter().position(|t| t.id == tid) {
+                        let new_idx = if dir < 0 { idx.saturating_sub(1) } else { (idx + 1).min(cfg.tabs.len().saturating_sub(1)) };
+                        if idx != new_idx {
+                            cfg.tabs.swap(idx, new_idx);
+                            for (i, t) in cfg.tabs.iter_mut().enumerate() {
+                                t.order = i;
+                            }
+                        }
+                    }
+                }
+                save_config_to_disk(&state);
+                sync_all_views(&app);
+            }
+        }
+        "ADD_TAB" => {
+            let title = payload
+                .get("title")
+                .or_else(|| payload.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Új szolgáltatás")
+                .trim()
+                .to_string();
+            let profile = payload
+                .get("profile")
+                .or_else(|| payload.get("profileId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("work")
+                .trim()
+                .to_string();
+            let url = payload
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("https://example.com")
+                .trim()
+                .to_string();
+            let explicit_icon = payload.get("icon").and_then(|v| v.as_str()).unwrap_or("");
+            let icon = resolve_service_icon(&title, &url, explicit_icon);
+            let uid = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let new_id = format!("tab-win-{}", uid);
+            let new_tab = TabItem {
+                id: new_id.clone(),
+                title: title.clone(),
+                name: title,
+                url: url.clone(),
+                icon,
+                profile: profile.clone(),
+                profile_id: profile,
+                notifications_enabled: true,
+                unread_count: 0,
+                order: 0,
+                favicon: String::new(),
+                favicon_url: format!("{}/favicon.ico", url.trim_end_matches('/')),
+            };
+            {
+                let mut cfg = state.config.lock().unwrap();
+                cfg.tabs.push(new_tab);
+                for (i, t) in cfg.tabs.iter_mut().enumerate() {
+                    t.order = i;
+                }
+            }
+            *state.welcome_view.lock().unwrap() = "dashboard".to_string();
+            save_config_to_disk(&state);
+            switch_to_tab(&app, &new_id);
+        }
+        "DELETE_TAB" => {
+            if let Some(tid) = payload.get("id").or_else(|| payload.get("tabId")).and_then(|v| v.as_str()) {
+                let was_active = {
+                    let mut cfg = state.config.lock().unwrap();
+                    cfg.tabs.retain(|t| t.id != tid);
+                    for (i, t) in cfg.tabs.iter_mut().enumerate() {
+                        t.order = i;
+                    }
+                    cfg.active_tab_id.as_deref() == Some(tid)
+                };
+                state.created_tabs.lock().unwrap().remove(tid);
+                if let Some(wv) = app.get_webview(&webview_label_for_tab(tid)) {
+                    let _ = wv.close();
+                }
+                save_config_to_disk(&state);
+                if was_active {
+                    switch_to_tab(&app, "home");
+                } else {
+                    sync_all_views(&app);
+                }
+            }
+        }
+        _ => {}
+    }
+
+    Ok(())
 }
 
 fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
-        .invoke_handler(tauri::generate_handler![switch_tab, update_config, get_config])
+        .invoke_handler(tauri::generate_handler![ui_ipc])
         .setup(|app| {
-            // Rendszertálca menü létrehozása
-            let show_i = MenuItem::with_id(app, "show", "Ablak megjelenítése", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Végleges kilépés", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+            let local_data_dir = app
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| PathBuf::from("."));
+            let cfg_path = local_data_dir.join("config.json");
+            let profiles_dir = local_data_dir.join("profiles");
+            let _ = std::fs::create_dir_all(&profiles_dir);
 
-            let _tray = TrayIconBuilder::new()
-                .menu(&menu)
-                .tooltip("TabbedClient - Zero Telemetry")
-                .on_menu_event(|app, event| match event.id.as_ref() {
-                    "show" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
+            let initial_cfg = load_or_init_config(&cfg_path);
+            let collapsed = initial_cfg.sidebar_collapsed || initial_cfg.settings.sidebar_collapsed;
+            let start_minimized = initial_cfg.settings.start_minimized;
+            let initial_active = initial_cfg
+                .active_tab_id
+                .clone()
+                .unwrap_or_else(|| "home".to_string());
+
+            {
+                let state = app.state::<AppState>();
+                *state.config.lock().unwrap() = initial_cfg;
+                *state.config_path.lock().unwrap() = cfg_path;
+                *state.profiles_dir.lock().unwrap() = profiles_dir;
+            }
+
+            let window = WindowBuilder::new(app, "main")
+                .title(format!("TabbedClient v{}", APP_VERSION))
+                .inner_size(1280.0, 840.0)
+                .min_inner_size(760.0, 520.0)
+                .visible(!start_minimized)
+                .build()?;
+
+            let sidebar_w = if collapsed {
+                SIDEBAR_WIDTH_COLLAPSED
+            } else {
+                SIDEBAR_WIDTH_EXPANDED
+            };
+            let (win_w, win_h) = get_logical_window_size(&window);
+            let content_w = (win_w - sidebar_w).max(120.0);
+
+            window.add_child(
+                WebviewBuilder::new("sidebar", WebviewUrl::App("sidebar.html".into())),
+                LogicalPosition::new(0.0, 0.0),
+                LogicalSize::new(sidebar_w, win_h),
+            )?;
+
+            window.add_child(
+                WebviewBuilder::new("welcome", WebviewUrl::App("welcome.html".into())),
+                LogicalPosition::new(sidebar_w, 0.0),
+                LogicalSize::new(content_w, win_h),
+            )?;
+
+            let show_i = MenuItem::with_id(app, "tray_show", "Ablak megjelenítése / elrejtése", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "tray_quit", "Végleges kilépés", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_i, &quit_i])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .tooltip(format!("TabbedClient v{} - Zero Telemetry", APP_VERSION));
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _tray = tray_builder
+                .on_menu_event(|app_h, event| match event.id.as_ref() {
+                    "tray_show" => {
+                        if let Some(win) = app_h.get_window("main") {
+                            if win.is_visible().unwrap_or(false) {
+                                let _ = win.hide();
+                            } else {
+                                let _ = win.unminimize();
+                                let _ = win.show();
+                                let _ = win.set_focus();
+                            }
                         }
                     }
-                    "quit" => {
-                        app.exit(0);
-                    }
+                    "tray_quit" => app_h.exit(0),
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click { .. } = event {
-                        let app = tray.app_handle();
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.set_focus();
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app_h = tray.app_handle();
+                        if let Some(win) = app_h.get_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
                         }
                     }
                 })
                 .build(app)?;
 
+            app.on_menu_event(|app_h, event| {
+                let state = app_h.state::<AppState>();
+                let target_tid = state.context_tab_id.lock().unwrap().clone();
+                match event.id.as_ref() {
+                    "ctx_home" => switch_to_tab(app_h, "home"),
+                    "ctx_reset" => {
+                        if let Some(tid) = target_tid {
+                            let url_opt = state.config.lock().unwrap().tabs.iter().find(|t| t.id == tid).map(|t| t.url.clone());
+                            if let Some(u) = url_opt {
+                                if let Ok(parsed) = Url::parse(&u) {
+                                    if let Some(wv) = app_h.get_webview(&webview_label_for_tab(&tid)) {
+                                        let _ = wv.navigate(parsed);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "ctx_reload" => {
+                        if let Some(tid) = target_tid {
+                            if let Some(wv) = app_h.get_webview(&webview_label_for_tab(&tid)) {
+                                let _ = wv.eval("window.location.reload();");
+                            }
+                        }
+                    }
+                    "ctx_mute" => {
+                        if let Some(tid) = target_tid {
+                            {
+                                let mut cfg = state.config.lock().unwrap();
+                                if let Some(t) = cfg.tabs.iter_mut().find(|t| t.id == tid) {
+                                    t.notifications_enabled = !t.notifications_enabled;
+                                    if !t.notifications_enabled {
+                                        t.unread_count = 0;
+                                    }
+                                }
+                            }
+                            save_config_to_disk(&state);
+                            sync_all_views(app_h);
+                        }
+                    }
+                    "ctx_up" | "ctx_down" => {
+                        if let Some(tid) = target_tid {
+                            let dir: i64 = if event.id.as_ref() == "ctx_up" { -1 } else { 1 };
+                            {
+                                let mut cfg = state.config.lock().unwrap();
+                                if let Some(idx) = cfg.tabs.iter().position(|t| t.id == tid) {
+                                    let new_idx = if dir < 0 { idx.saturating_sub(1) } else { (idx + 1).min(cfg.tabs.len().saturating_sub(1)) };
+                                    if idx != new_idx {
+                                        cfg.tabs.swap(idx, new_idx);
+                                        for (i, t) in cfg.tabs.iter_mut().enumerate() {
+                                            t.order = i;
+                                        }
+                                    }
+                                }
+                            }
+                            save_config_to_disk(&state);
+                            sync_all_views(app_h);
+                        }
+                    }
+                    "ctx_delete" => {
+                        if let Some(tid) = target_tid {
+                            let was_active = {
+                                let mut cfg = state.config.lock().unwrap();
+                                cfg.tabs.retain(|t| t.id != tid);
+                                for (i, t) in cfg.tabs.iter_mut().enumerate() {
+                                    t.order = i;
+                                }
+                                cfg.active_tab_id.as_deref() == Some(tid.as_str())
+                            };
+                            state.created_tabs.lock().unwrap().remove(&tid);
+                            if let Some(wv) = app_h.get_webview(&webview_label_for_tab(&tid)) {
+                                let _ = wv.close();
+                            }
+                            save_config_to_disk(&state);
+                            if was_active {
+                                switch_to_tab(app_h, "home");
+                            } else {
+                                sync_all_views(app_h);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            });
+
+            switch_to_tab(app.handle(), &initial_active);
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                // Bezáráskor (X) minimalizálás a tálcára a háttérműködéshez
-                let _ = window.hide();
-                api.prevent_close();
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::Resized(_) => {
+                    layout_all_webviews(window.app_handle());
+                }
+                WindowEvent::CloseRequested { api, .. } => {
+                    let app_h = window.app_handle();
+                    let minimize_to_tray = app_h
+                        .state::<AppState>()
+                        .config
+                        .lock()
+                        .unwrap()
+                        .settings
+                        .minimize_to_tray_on_close;
+                    if minimize_to_tray {
+                        let _ = window.hide();
+                        api.prevent_close();
+                    }
+                }
+                _ => {}
             }
         })
         .run(tauri::generate_context!())

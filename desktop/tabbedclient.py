@@ -104,7 +104,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.9"
+APP_VERSION = "1.10"
 INSTANCE_SOCKET_NAME = "tabbedclient.sock"
 
 
