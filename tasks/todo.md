@@ -78,3 +78,8 @@
   - [x] GitHub Actions CI munkafolyamat (`.github/workflows/build-windows.yml`) natív `.exe` és `.msi` telepítők fordításához `windows-latest` környezetben
   - [x] Lokális Windows telepítőkészlet (`Telepites.bat`, `install_windows.ps1`, `uninstall_windows.ps1`, `scripts/windows_installer.nsi`) és továbbfejlesztett `desktop/tabbedclient_windows.py`
   - [x] Verziószám léptetése 1.10-re, új Windows tesztek (`npm test` 9/9 zöld) és `dist/tabbedclient-1.10-windows-installer.zip` előállítása
+- [x] GitHub Actions Windows build hiba és Node.js 20 warning javítása (v1.11):
+  - [x] `src-tauri/src/main.rs`: `Builder::on_menu_event` átvitele (az `App::on_menu_event` fordítási hiba elhárítása) és felesleges változók eltávolítása
+  - [x] `src-tauri/tauri.conf.json`: nem támogatott NSIS `"Hungarian"` nyelv eltávolítása a bundler hiba ellen
+  - [x] `.github/workflows/build-windows.yml`: `@v5` Node 24 actionök és gyors `@tauri-apps/cli@^2.0.0` fordítás
+  - [x] Verziószám 1.11-re növelve, tesztek (`npm test` 9/9 zöld) és csomagok újraépítve (`dist/`)

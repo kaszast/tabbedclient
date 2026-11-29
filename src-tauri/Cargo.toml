@@ -1,6 +1,6 @@
 [package]
 name = "tabbedclient"
-version = "1.10.0"
+version = "1.11.0"
 description = "Zero-telemetry multi-tab web client with partition isolation"
 authors = ["TabbedClient Team"]
 edition = "2021"

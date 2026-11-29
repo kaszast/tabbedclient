@@ -24,11 +24,12 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         with open(tauri_conf, "r", encoding="utf-8") as f:
             cfg = json.load(f)
 
-        self.assertEqual(cfg.get("version"), "1.10.0")
+        self.assertEqual(cfg.get("version"), "1.11.0")
         bundle = cfg.get("bundle", {})
         self.assertIn("icons/icon.ico", bundle.get("icon", []))
         win_cfg = bundle.get("windows", {})
         self.assertEqual(win_cfg.get("nsis", {}).get("installerIcon"), "icons/icon.ico")
+        self.assertNotIn("languages", win_cfg.get("nsis", {}))
         self.assertIn("upgradeCode", win_cfg.get("wix", {}))
 
         cargo_toml = os.path.join(self.project_root, "src-tauri", "Cargo.toml")
@@ -63,7 +64,7 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         with open(os.path.join(self.project_root, ".github/workflows/build-windows.yml"), "r", encoding="utf-8") as f:
             ci_yml = f.read()
         self.assertIn("windows-latest", ci_yml)
-        self.assertIn("cargo tauri build --bundles nsis,msi", ci_yml)
+        self.assertIn("tauri build --bundles nsis,msi", ci_yml)
 
     def test_windows_runner_ipc_and_localappdata_isolation(self):
         """Teszteli a tabbedclient_windows.py IPC állapotkezelését ideiglenes LOCALAPPDATA könyvtárban."""

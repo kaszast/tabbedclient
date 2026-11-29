@@ -16,7 +16,7 @@ use tauri::{
     Window, WindowEvent,
 };
 
-const APP_VERSION: &str = "1.10";
+const APP_VERSION: &str = "1.11";
 const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
 const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -567,7 +567,6 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
     let data_dir = profiles_dir.join(if profile_id.is_empty() { "default" } else { &profile_id });
     let _ = std::fs::create_dir_all(&data_dir);
 
-    let tab_id_nav = tab.id.clone();
     let base_url_nav = tab.url.clone();
     let base_url_popup = tab.url.clone();
     let tab_id_title = tab.id.clone();
@@ -583,7 +582,6 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
                 open_external_url(s);
                 return false;
             }
-            let _ = &tab_id_nav;
             true
         })
         .on_new_window(move |url, features| {
@@ -599,10 +597,11 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
             let pid = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
             let popup_label = format!("popup-{}", pid);
             let base_inner = base_url_popup.clone();
-            let mut popup_builder =
+            let popup_builder =
                 WebviewWindowBuilder::new(&app_handle_popup, popup_label, WebviewUrl::External(url))
                     .data_directory(data_dir_popup.clone())
                     .window_features(features)
+                    .title("TabbedClient")
                     .on_navigation(move |u| {
                         let us = u.as_str();
                         if is_external_link(&base_inner, us) {
@@ -611,10 +610,6 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
                         }
                         true
                     });
-            if let Some(main_win) = app_handle_popup.get_window("main") {
-                let _ = &main_win;
-            }
-            popup_builder = popup_builder.title("TabbedClient");
             match popup_builder.build() {
                 Ok(popup_win) => NewWindowResponse::Create { window: popup_win },
                 Err(_) => NewWindowResponse::Allow,
@@ -960,6 +955,89 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![ui_ipc])
+        .on_menu_event(|app_h, event| {
+            let state = app_h.state::<AppState>();
+            let target_tid = state.context_tab_id.lock().unwrap().clone();
+            match event.id.as_ref() {
+                "ctx_home" => switch_to_tab(app_h, "home"),
+                "ctx_reset" => {
+                    if let Some(tid) = target_tid {
+                        let url_opt = state.config.lock().unwrap().tabs.iter().find(|t| t.id == tid).map(|t| t.url.clone());
+                        if let Some(u) = url_opt {
+                            if let Ok(parsed) = Url::parse(&u) {
+                                if let Some(wv) = app_h.get_webview(&webview_label_for_tab(&tid)) {
+                                    let _ = wv.navigate(parsed);
+                                }
+                            }
+                        }
+                    }
+                }
+                "ctx_reload" => {
+                    if let Some(tid) = target_tid {
+                        if let Some(wv) = app_h.get_webview(&webview_label_for_tab(&tid)) {
+                            let _ = wv.eval("window.location.reload();");
+                        }
+                    }
+                }
+                "ctx_mute" => {
+                    if let Some(tid) = target_tid {
+                        {
+                            let mut cfg = state.config.lock().unwrap();
+                            if let Some(t) = cfg.tabs.iter_mut().find(|t| t.id == tid) {
+                                t.notifications_enabled = !t.notifications_enabled;
+                                if !t.notifications_enabled {
+                                    t.unread_count = 0;
+                                }
+                            }
+                        }
+                        save_config_to_disk(&state);
+                        sync_all_views(app_h);
+                    }
+                }
+                "ctx_up" | "ctx_down" => {
+                    if let Some(tid) = target_tid {
+                        let dir: i64 = if event.id.as_ref() == "ctx_up" { -1 } else { 1 };
+                        {
+                            let mut cfg = state.config.lock().unwrap();
+                            if let Some(idx) = cfg.tabs.iter().position(|t| t.id == tid) {
+                                let new_idx = if dir < 0 { idx.saturating_sub(1) } else { (idx + 1).min(cfg.tabs.len().saturating_sub(1)) };
+                                if idx != new_idx {
+                                    cfg.tabs.swap(idx, new_idx);
+                                    for (i, t) in cfg.tabs.iter_mut().enumerate() {
+                                        t.order = i;
+                                    }
+                                }
+                            }
+                        }
+                        save_config_to_disk(&state);
+                        sync_all_views(app_h);
+                    }
+                }
+                "ctx_delete" => {
+                    if let Some(tid) = target_tid {
+                        let was_active = {
+                            let mut cfg = state.config.lock().unwrap();
+                            cfg.tabs.retain(|t| t.id != tid);
+                            for (i, t) in cfg.tabs.iter_mut().enumerate() {
+                                t.order = i;
+                            }
+                            cfg.active_tab_id.as_deref() == Some(tid.as_str())
+                        };
+                        state.created_tabs.lock().unwrap().remove(&tid);
+                        if let Some(wv) = app_h.get_webview(&webview_label_for_tab(&tid)) {
+                            let _ = wv.close();
+                        }
+                        save_config_to_disk(&state);
+                        if was_active {
+                            switch_to_tab(app_h, "home");
+                        } else {
+                            sync_all_views(app_h);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        })
         .setup(|app| {
             let local_data_dir = app
                 .path()
@@ -1053,90 +1131,6 @@ fn main() {
                     }
                 })
                 .build(app)?;
-
-            app.on_menu_event(|app_h, event| {
-                let state = app_h.state::<AppState>();
-                let target_tid = state.context_tab_id.lock().unwrap().clone();
-                match event.id.as_ref() {
-                    "ctx_home" => switch_to_tab(app_h, "home"),
-                    "ctx_reset" => {
-                        if let Some(tid) = target_tid {
-                            let url_opt = state.config.lock().unwrap().tabs.iter().find(|t| t.id == tid).map(|t| t.url.clone());
-                            if let Some(u) = url_opt {
-                                if let Ok(parsed) = Url::parse(&u) {
-                                    if let Some(wv) = app_h.get_webview(&webview_label_for_tab(&tid)) {
-                                        let _ = wv.navigate(parsed);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    "ctx_reload" => {
-                        if let Some(tid) = target_tid {
-                            if let Some(wv) = app_h.get_webview(&webview_label_for_tab(&tid)) {
-                                let _ = wv.eval("window.location.reload();");
-                            }
-                        }
-                    }
-                    "ctx_mute" => {
-                        if let Some(tid) = target_tid {
-                            {
-                                let mut cfg = state.config.lock().unwrap();
-                                if let Some(t) = cfg.tabs.iter_mut().find(|t| t.id == tid) {
-                                    t.notifications_enabled = !t.notifications_enabled;
-                                    if !t.notifications_enabled {
-                                        t.unread_count = 0;
-                                    }
-                                }
-                            }
-                            save_config_to_disk(&state);
-                            sync_all_views(app_h);
-                        }
-                    }
-                    "ctx_up" | "ctx_down" => {
-                        if let Some(tid) = target_tid {
-                            let dir: i64 = if event.id.as_ref() == "ctx_up" { -1 } else { 1 };
-                            {
-                                let mut cfg = state.config.lock().unwrap();
-                                if let Some(idx) = cfg.tabs.iter().position(|t| t.id == tid) {
-                                    let new_idx = if dir < 0 { idx.saturating_sub(1) } else { (idx + 1).min(cfg.tabs.len().saturating_sub(1)) };
-                                    if idx != new_idx {
-                                        cfg.tabs.swap(idx, new_idx);
-                                        for (i, t) in cfg.tabs.iter_mut().enumerate() {
-                                            t.order = i;
-                                        }
-                                    }
-                                }
-                            }
-                            save_config_to_disk(&state);
-                            sync_all_views(app_h);
-                        }
-                    }
-                    "ctx_delete" => {
-                        if let Some(tid) = target_tid {
-                            let was_active = {
-                                let mut cfg = state.config.lock().unwrap();
-                                cfg.tabs.retain(|t| t.id != tid);
-                                for (i, t) in cfg.tabs.iter_mut().enumerate() {
-                                    t.order = i;
-                                }
-                                cfg.active_tab_id.as_deref() == Some(tid.as_str())
-                            };
-                            state.created_tabs.lock().unwrap().remove(&tid);
-                            if let Some(wv) = app_h.get_webview(&webview_label_for_tab(&tid)) {
-                                let _ = wv.close();
-                            }
-                            save_config_to_disk(&state);
-                            if was_active {
-                                switch_to_tab(app_h, "home");
-                            } else {
-                                sync_all_views(app_h);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            });
 
             switch_to_tab(app.handle(), &initial_active);
             Ok(())
