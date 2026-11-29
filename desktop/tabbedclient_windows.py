@@ -22,7 +22,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(BASE_DIR, "src")
 TEMPLATE_CONFIG_PATH = os.path.join(BASE_DIR, "data", "config.json.template")
 FALLBACK_CONFIG_PATH = os.path.join(BASE_DIR, "data", "config.json")
-APP_VERSION = "1.11"
+APP_VERSION = "1.12"
 
 
 def resolve_windows_paths():

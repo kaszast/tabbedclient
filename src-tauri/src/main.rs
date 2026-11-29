@@ -16,7 +16,7 @@ use tauri::{
     Window, WindowEvent,
 };
 
-const APP_VERSION: &str = "1.11";
+const APP_VERSION: &str = "1.12";
 const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
 const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -651,7 +651,7 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
         LogicalPosition::new(sidebar_w, 0.0),
         LogicalSize::new(content_w, win_h),
     ) {
-        let _ = wv.set_visible(false);
+        let _ = wv.hide();
         state.created_tabs.lock().unwrap().insert(tab.id.clone());
     }
 }
@@ -682,12 +682,20 @@ fn switch_to_tab<R: Runtime>(app: &AppHandle<R>, target_id: &str) {
     let is_home = target_tab.is_none();
 
     if let Some(wl) = app.get_webview("welcome") {
-        let _ = wl.set_visible(is_home);
+        if is_home {
+            let _ = wl.show();
+        } else {
+            let _ = wl.hide();
+        }
     }
     for tid in created {
         if let Some(wv) = app.get_webview(&webview_label_for_tab(&tid)) {
             let show = target_tab.as_ref().map(|t| t.id == tid).unwrap_or(false);
-            let _ = wv.set_visible(show);
+            if show {
+                let _ = wv.show();
+            } else {
+                let _ = wv.hide();
+            }
         }
     }
 

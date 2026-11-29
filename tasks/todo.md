@@ -83,3 +83,5 @@
   - [x] `src-tauri/tauri.conf.json`: nem támogatott NSIS `"Hungarian"` nyelv eltávolítása a bundler hiba ellen
   - [x] `.github/workflows/build-windows.yml`: `@v5` Node 24 actionök és gyors `@tauri-apps/cli@^2.0.0` fordítás
   - [x] Verziószám 1.11-re növelve, tesztek (`npm test` 9/9 zöld) és csomagok újraépítve (`dist/`)
+- [x] `tauri::Webview<R>` `set_visible` -> `show()` / `hide()` javítás a `src-tauri/src/main.rs`-ben (v1.12):
+  - [x] `wv.hide()` és `wl.show()`/`hide()` csere, tesztek (`npm test` 9/9 zöld) és csomagok újraépítve (`dist/`)
