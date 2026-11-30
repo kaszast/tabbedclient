@@ -1,4 +1,4 @@
-name: Build Windows Installers
+name: Build & Publish Releases (Windows + Linux)
 
 on:
   push:
@@ -7,6 +7,9 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -49,3 +52,77 @@ jobs:
           path: |
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+
+      - name: Install Linux GTK/WebKitGTK runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 gir1.2-ayatanaappindicator3-0.1 gir1.2-notify-0.7
+
+      - name: Run full test suite
+        run: npm test
+
+      - name: Build Linux (.deb, .tar.gz) and Windows (.zip) packages
+        run: |
+          rm -rf dist/*
+          npm run build:packages
+
+      - name: Upload Linux & ZIP packages
+        uses: actions/upload-artifact@v5
+        with:
+          name: tabbedclient-linux-and-zip-packages
+          path: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/*.zip
+
+  publish-release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+
+      - name: Publish installers to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p release_assets
+          find artifacts -type f -exec cp -f {} release_assets/ \;
+          ls -lh release_assets/
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VER="$(node -e "console.log(require('./package.json').version)")"
+            TAG="v${VER}"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release_assets/* --clobber
+          else
+            gh release create "$TAG" release_assets/* \
+              --target "$GITHUB_SHA" \
+              --title "TabbedClient $TAG" \
+              --notes "Automatikus kiadás ($TAG): Windows (.exe NSIS, .msi WiX, telepítő/hordozható .zip) és Linux (.deb, .tar.gz) telepítőkészletek."
+          fi

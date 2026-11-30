@@ -85,3 +85,6 @@
   - [x] Verziószám 1.11-re növelve, tesztek (`npm test` 9/9 zöld) és csomagok újraépítve (`dist/`)
 - [x] `tauri::Webview<R>` `set_visible` -> `show()` / `hide()` javítás a `src-tauri/src/main.rs`-ben (v1.12):
   - [x] `wv.hide()` és `wl.show()`/`hide()` csere, tesztek (`npm test` 9/9 zöld) és csomagok újraépítve (`dist/`)
+- [x] GitHub Releases automatikus publikálás (Windows + Linux telepítők, v1.13):
+  - [x] `build-linux` (`.deb`, `.tar.gz`, `.zip`) és `publish-release` jobok hozzáadása a `.github/workflows/build-windows.yml`-hez (`contents: write`, `gh release create/upload`)
+  - [x] Verziószám 1.13-ra növelve, tesztek (`npm test` 9/9 zöld) és `dist/` csomagok újraépítve
