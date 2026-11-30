@@ -93,3 +93,6 @@
   - [x] `zoom_hotkeys_enabled(true)` + `disable_drag_drop_handler()` beállítása a szolgáltatás WebView-kon (Ctrl+egérgörgős nagyítás + HTML5 Drag & Drop fájlcsatolás)
   - [x] Szolgáltatások szerkesztése (`EDIT_TAB`) a kezdőlapról és az oldalsáv helyi menüjéből (`welcome.html`, `main.rs`, `tabbedclient.py`, `tabbedclient_windows.py`)
   - [x] Verziószám 1.14-re növelve, tesztek (`npm test` 9/9 zöld) és `dist/` csomagok újraépítve
+- [x] Windows külső link-megnyitás finomhangolása (`Ctrl+bal klikk`, all-frames, főszálas indítás, v1.15):
+  - [x] `initialization_script_for_all_frames`, kényszerített külső URL (`Ctrl`/középső klikk és nem-HTTP sémák), `app.run_on_main_thread` + `spawn_external_open` és pontosított Google/auth URL szűrés
+  - [x] Verziószám 1.15-re növelve, tesztek (`npm test` 9/9 zöld) és `dist/` csomagok újraépítve

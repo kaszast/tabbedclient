@@ -24,7 +24,7 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         with open(tauri_conf, "r", encoding="utf-8") as f:
             cfg = json.load(f)
 
-        self.assertEqual(cfg.get("version"), "1.14.0")
+        self.assertEqual(cfg.get("version"), "1.15.0")
         bundle = cfg.get("bundle", {})
         self.assertIn("icons/icon.ico", bundle.get("icon", []))
         win_cfg = bundle.get("windows", {})
@@ -56,6 +56,9 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         self.assertIn("tauri_plugin_opener::open_url", rust_src)
         self.assertIn("disable_drag_drop_handler", rust_src)
         self.assertIn("zoom_hotkeys_enabled(true)", rust_src)
+        self.assertIn("initialization_script_for_all_frames", rust_src)
+        self.assertIn("run_on_main_thread", rust_src)
+        self.assertIn("tabbed-external-force.invalid", rust_src)
         self.assertIn('"EDIT_TAB"', rust_src)
 
     def test_windows_installer_kit_files_and_ci_workflow_exist(self):

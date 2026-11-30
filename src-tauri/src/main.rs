@@ -16,7 +16,7 @@ use tauri::{
     Window, WindowEvent,
 };
 
-const APP_VERSION: &str = "1.14";
+const APP_VERSION: &str = "1.15";
 const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
 const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -368,7 +368,19 @@ fn sync_all_views<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-fn is_auth_or_login_url(uri: &str) -> bool {
+fn extract_forced_external_url(uri: &str) -> Option<String> {
+    let parsed = Url::parse(uri).ok()?;
+    if parsed.host_str() == Some("tabbed-external-force.invalid") {
+        for (k, v) in parsed.query_pairs() {
+            if k == "u" && !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_auth_or_login_url(tab_base_url: &str, uri: &str) -> bool {
     let lower = uri.to_lowercase();
     let Ok(parsed) = Url::parse(&lower) else {
         return false;
@@ -395,6 +407,18 @@ fn is_auth_or_login_url(uri: &str) -> bool {
     if auth_hosts.iter().any(|h| host.contains(h)) {
         return true;
     }
+    let base_root = Url::parse(tab_base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_lowercase()))
+        .unwrap_or_default();
+    let same_origin_family = !base_root.is_empty() && !host.is_empty() && {
+        let bp: Vec<&str> = base_root.split('.').collect();
+        let tp: Vec<&str> = host.split('.').collect();
+        bp.len() >= 2 && tp.len() >= 2 && bp[bp.len() - 2..] == tp[tp.len() - 2..]
+    };
+    if !same_origin_family {
+        return false;
+    }
     let auth_paths = [
         "/oauth",
         "/oauth2",
@@ -407,7 +431,9 @@ fn is_auth_or_login_url(uri: &str) -> bool {
         "/session",
         "/checkpoint",
     ];
-    auth_paths.iter().any(|p| path.starts_with(p) || path.contains(p))
+    auth_paths.iter().any(|p| {
+        path == *p || path.starts_with(&format!("{}/", p))
+    })
 }
 
 fn extract_real_target_url(uri: &str) -> String {
@@ -445,7 +471,7 @@ fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
     if scheme != "http" && scheme != "https" {
         return true;
     }
-    if is_auth_or_login_url(&real_target) {
+    if is_auth_or_login_url(tab_base_url, &real_target) {
         return false;
     }
     let Ok(parsed_base) = Url::parse(tab_base_url) else {
@@ -472,8 +498,8 @@ fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
     if target_host == base_host {
         return false;
     }
-    let same_google = (base_host.ends_with("google.com") || base_host.ends_with("gmail.com"))
-        && (target_host.starts_with("mail.google.")
+    if base_host.ends_with("google.com") || base_host.ends_with("gmail.com") {
+        let google_internal = target_host.starts_with("mail.google.")
             || target_host.starts_with("chat.google.")
             || target_host.starts_with("meet.google.")
             || target_host.starts_with("contacts.google.")
@@ -481,9 +507,8 @@ fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
             || target_host.starts_with("apis.google.")
             || target_host.starts_with("clients6.google.")
             || target_host.ends_with("gstatic.com")
-            || target_host.ends_with("googleusercontent.com"));
-    if same_google {
-        return false;
+            || target_host.ends_with("googleusercontent.com");
+        return !google_internal;
     }
     let same_meta = (base_host.contains("facebook.com") || base_host.contains("messenger.com") || base_host.contains("whatsapp.com"))
         && (target_host.contains("fbsbx.com") || target_host.contains("fbcdn.net"));
@@ -502,8 +527,7 @@ fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
     true
 }
 
-fn open_external_url(url: &str) {
-    let real_url = extract_real_target_url(url);
+fn spawn_external_open(real_url: String) {
     if tauri_plugin_opener::open_url(&real_url, None::<&str>).is_err() {
         #[cfg(target_os = "windows")]
         {
@@ -518,6 +542,16 @@ fn open_external_url(url: &str) {
         {
             let _ = std::process::Command::new("xdg-open").arg(&real_url).spawn();
         }
+    }
+}
+
+fn open_external_url<R: Runtime>(app: &AppHandle<R>, url: &str) {
+    let real_url = extract_real_target_url(url);
+    let url_for_main = real_url.clone();
+    if app.run_on_main_thread(move || {
+        spawn_external_open(url_for_main);
+    }).is_err() {
+        spawn_external_open(real_url);
     }
 }
 
@@ -605,6 +639,8 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
     let base_url_nav = tab.url.clone();
     let base_url_popup = tab.url.clone();
     let tab_id_title = tab.id.clone();
+    let app_handle_nav = app.clone();
+    let app_handle_nw = app.clone();
     let app_handle_title = app.clone();
     let app_handle_popup = app.clone();
     let data_dir_popup = data_dir.clone();
@@ -612,6 +648,11 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
     let external_link_script = r#"(function(){
       if (window.__tabbedExternalHooked) return;
       window.__tabbedExternalHooked = true;
+      function forceExternal(url) {
+        try {
+          window.open('https://tabbed-external-force.invalid/?u=' + encodeURIComponent(url), '_blank', 'noopener');
+        } catch (err) {}
+      }
       function interceptLink(e) {
         var el = e.target && e.target.closest ? e.target.closest('a[href]') : null;
         if (!el) return;
@@ -626,7 +667,7 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
         if ((!isHttp && !isInternalPseudo) || isCtrl || isMiddle) {
           e.preventDefault();
           e.stopPropagation();
-          window.open(full, '_blank', 'noopener');
+          forceExternal(full);
         }
       }
       document.addEventListener('click', interceptLink, true);
@@ -637,23 +678,31 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
         .data_directory(data_dir)
         .disable_drag_drop_handler()
         .zoom_hotkeys_enabled(true)
-        .initialization_script(external_link_script)
+        .initialization_script_for_all_frames(external_link_script)
         .on_navigation(move |target_url| {
             let s = target_url.as_str();
+            if let Some(forced) = extract_forced_external_url(s) {
+                open_external_url(&app_handle_nav, &forced);
+                return false;
+            }
             if is_external_link(&base_url_nav, s) {
-                open_external_url(s);
+                open_external_url(&app_handle_nav, s);
                 return false;
             }
             true
         })
         .on_new_window(move |url, features| {
             let url_str = url.as_str();
+            if let Some(forced) = extract_forced_external_url(url_str) {
+                open_external_url(&app_handle_nw, &forced);
+                return NewWindowResponse::Deny;
+            }
             if !url_str.is_empty()
                 && !url_str.starts_with("about:")
                 && !url_str.starts_with("javascript:")
                 && is_external_link(&base_url_popup, url_str)
             {
-                open_external_url(url_str);
+                open_external_url(&app_handle_nw, url_str);
                 return NewWindowResponse::Deny;
             }
             let pid = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -661,18 +710,27 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
             let base_inner = base_url_popup.clone();
             let base_inner_nw = base_url_popup.clone();
             let app_popup_nav = app_handle_popup.clone();
+            let app_popup_nw = app_handle_popup.clone();
             let popup_label_nav = popup_label.clone();
             let popup_builder =
                 WebviewWindowBuilder::new(&app_handle_popup, popup_label, WebviewUrl::External(url))
                     .data_directory(data_dir_popup.clone())
                     .disable_drag_drop_handler()
                     .zoom_hotkeys_enabled(true)
+                    .initialization_script_for_all_frames(external_link_script)
                     .window_features(features)
                     .title("TabbedClient")
                     .on_navigation(move |u| {
                         let us = u.as_str();
+                        if let Some(forced) = extract_forced_external_url(us) {
+                            open_external_url(&app_popup_nav, &forced);
+                            if let Some(pw) = app_popup_nav.get_webview_window(&popup_label_nav) {
+                                let _ = pw.close();
+                            }
+                            return false;
+                        }
                         if is_external_link(&base_inner, us) {
-                            open_external_url(us);
+                            open_external_url(&app_popup_nav, us);
                             if let Some(pw) = app_popup_nav.get_webview_window(&popup_label_nav) {
                                 let _ = pw.close();
                             }
@@ -682,12 +740,16 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
                     })
                     .on_new_window(move |u, _| {
                         let us = u.as_str();
+                        if let Some(forced) = extract_forced_external_url(us) {
+                            open_external_url(&app_popup_nw, &forced);
+                            return NewWindowResponse::Deny;
+                        }
                         if !us.is_empty()
                             && !us.starts_with("about:")
                             && !us.starts_with("javascript:")
                             && is_external_link(&base_inner_nw, us)
                         {
-                            open_external_url(us);
+                            open_external_url(&app_popup_nw, us);
                             return NewWindowResponse::Deny;
                         }
                         NewWindowResponse::Allow
