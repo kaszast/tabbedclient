@@ -2,7 +2,7 @@
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.13"
+  !define VERSION "1.14"
 !endif
 
 Name "TabbedClient ${VERSION}"

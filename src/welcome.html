@@ -474,7 +474,7 @@
     <div class="card-header">
       <div style="display:flex; align-items:center; gap:10px;">
         <h1>TabbedClient — Kezdőlap</h1>
-        <span id="dashboard-version-badge" class="app-version-tag" style="font-size:11px; font-weight:700; color:var(--accent); background:var(--bg-main); padding:3px 9px; border-radius:12px; border:1px solid var(--border); letter-spacing:0.3px;">v1.13</span>
+        <span id="dashboard-version-badge" class="app-version-tag" style="font-size:11px; font-weight:700; color:var(--accent); background:var(--bg-main); padding:3px 9px; border-radius:12px; border:1px solid var(--border); letter-spacing:0.3px;">v1.14</span>
       </div>
       <span id="dashboard-theme-badge" style="font-size:12px; color:var(--text-muted);">Téma: Slate</span>
     </div>
@@ -744,6 +744,54 @@
       sendMsg({ type: 'SET_THEME', theme: themeId });
     }
 
+    let editingTabId = null;
+
+    function openAddServiceView() {
+      editingTabId = null;
+      const titleEl = document.getElementById('add-view-title');
+      if (titleEl) titleEl.textContent = 'Új szolgáltatás felvétele';
+      const btnEl = document.getElementById('btn-submit-add');
+      if (btnEl) btnEl.textContent = '+ Hozzáadás és megnyitás';
+      document.getElementById('custom-title').value = '';
+      document.getElementById('custom-url').value = '';
+      const customInp = document.getElementById('custom-profile-input');
+      if (customInp) customInp.value = '';
+      selectProfile('work');
+      document.querySelectorAll('.preset-btn').forEach(b => {
+        b.style.borderColor = '';
+        b.style.boxShadow = '';
+      });
+      resetFeedback();
+      window.showView('add-tab');
+    }
+
+    function openEditServiceView(tab) {
+      if (!tab || !tab.id) return;
+      editingTabId = tab.id;
+      const tabTitle = tab.title || tab.name || '';
+      const tabProfile = tab.profile || tab.profileId || 'default';
+      const titleEl = document.getElementById('add-view-title');
+      if (titleEl) titleEl.textContent = 'Szolgáltatás szerkesztése';
+      const btnEl = document.getElementById('btn-submit-add');
+      if (btnEl) btnEl.textContent = 'Változtatások mentése';
+      document.getElementById('custom-title').value = tabTitle;
+      document.getElementById('custom-url').value = tab.url || '';
+      document.querySelectorAll('.preset-btn').forEach(b => {
+        b.style.borderColor = '';
+        b.style.boxShadow = '';
+      });
+      const customInp = document.getElementById('custom-profile-input');
+      if (['work', 'personal', 'default'].includes(tabProfile)) {
+        if (customInp) customInp.value = '';
+        selectProfile(tabProfile);
+      } else {
+        selectProfile('custom');
+        if (customInp) customInp.value = tabProfile;
+      }
+      showFeedback(`„${tabTitle || tab.url}” szerkesztése. Módosítsd a nevet, webcímet vagy munkamenet profilt, majd kattints a „Változtatások mentése” gombra.`);
+      window.showView('add-tab');
+    }
+
     function fillPreset(title, url, profile, btnEl) {
       document.getElementById('custom-title').value = title;
       document.getElementById('custom-url').value = url;
@@ -756,7 +804,8 @@
         btnEl.style.borderColor = 'var(--accent)';
         btnEl.style.boxShadow = '0 0 0 1px var(--accent)';
       }
-      showFeedback(`„${title}” sablon kiválasztva. Kattints a „+ Hozzáadás és megnyitás” gombra a felvételhez, vagy a „✕ Mégse / Elvetés” gombra a megszakításhoz.`);
+      const actionHint = editingTabId ? 'Változtatások mentése' : '+ Hozzáadás és megnyitás';
+      showFeedback(`„${title}” sablon kiválasztva. Kattints a „${actionHint}” gombra a folytatáshoz, vagy a „✕ Mégse / Elvetés” gombra a megszakításhoz.`);
     }
 
     function addService(title, url, profile) {
@@ -804,13 +853,33 @@
           : 'default';
         if (!profile) profile = 'default';
       }
-      addService(title || url, url, profile);
+      if (editingTabId) {
+        const targetId = editingTabId;
+        editingTabId = null;
+        sendMsg({
+          type: 'EDIT_TAB',
+          id: targetId,
+          tabId: targetId,
+          title: title || url,
+          name: title || url,
+          url: url,
+          profile: profile,
+          profileId: profile
+        });
+      } else {
+        addService(title || url, url, profile);
+      }
       titleInput.value = '';
       urlInput.value = '';
       resetFeedback();
     }
 
     function cancelModal() {
+      editingTabId = null;
+      const titleEl = document.getElementById('add-view-title');
+      if (titleEl) titleEl.textContent = 'Új szolgáltatás felvétele';
+      const btnEl = document.getElementById('btn-submit-add');
+      if (btnEl) btnEl.textContent = '+ Hozzáadás és megnyitás';
       document.getElementById('custom-title').value = '';
       document.getElementById('custom-url').value = '';
       const customInp = document.getElementById('custom-profile-input');
@@ -826,7 +895,7 @@
     }
 
     document.getElementById('btn-dash-add').addEventListener('click', () => {
-      window.showView('add-tab');
+      openAddServiceView();
       sendMsg({ type: 'OPEN_ADD_TAB' });
     });
 
@@ -910,6 +979,13 @@
         downBtn.disabled = (idx === tabs.length - 1);
         downBtn.onclick = () => sendMsg({ type: 'MOVE_TAB', id: tab.id, tabId: tab.id, direction: 1 });
 
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'btn-secondary btn-action-text';
+        editBtn.title = 'Szolgáltatás szerkesztése';
+        editBtn.textContent = 'Szerkesztés';
+        editBtn.onclick = () => openEditServiceView(tab);
+
         const openBtn = document.createElement('button');
         openBtn.type = 'button';
         openBtn.className = 'btn-primary btn-action-text';
@@ -925,6 +1001,7 @@
         actionsWrap.appendChild(muteBtn);
         actionsWrap.appendChild(upBtn);
         actionsWrap.appendChild(downBtn);
+        actionsWrap.appendChild(editBtn);
         actionsWrap.appendChild(openBtn);
         actionsWrap.appendChild(delBtn);
 
@@ -944,7 +1021,7 @@
       addView.classList.add('hidden');
       settingsView.classList.add('hidden');
 
-      if (viewName === 'add-tab') {
+      if (viewName === 'add-tab' || viewName === 'edit-tab') {
         addView.classList.remove('hidden');
       } else if (viewName === 'settings') {
         settingsView.classList.remove('hidden');
@@ -967,7 +1044,11 @@
       applyThemeClass(theme);
       if (Array.isArray(state.tabs)) currentState.tabs = state.tabs;
       if ('activeTabId' in state) currentState.activeTabId = state.activeTabId;
-      if (state.view) window.showView(state.view);
+      if (state.view === 'edit-tab' && state.editingTab) {
+        openEditServiceView(state.editingTab);
+      } else if (state.view) {
+        window.showView(state.view);
+      }
 
       if (state.settings && typeof state.settings === 'object') {
         const minTrayEl = document.getElementById('setting-minimize-tray');

@@ -81,6 +81,16 @@ function runTabsTests() {
       tabs: [{ id: 'tab-1', title: 'Teszt', url: 'https://www.index.hu', profile: 'personal' }],
       view: 'dashboard'
     });
+    if (fileName === 'welcome.html') {
+      win.syncFromBackend({
+        theme: 'jetbrains',
+        sidebarCollapsed: false,
+        activeTabId: 'home',
+        tabs: [{ id: 'tab-1', title: 'Teszt', url: 'https://www.index.hu', profile: 'personal' }],
+        view: 'edit-tab',
+        editingTab: { id: 'tab-1', title: 'Teszt', url: 'https://www.index.hu', profile: 'personal' }
+      });
+    }
   });
 
   // 5. Desktop (Python) futtató funkcionális ellenőrzése
@@ -89,6 +99,7 @@ function runTabsTests() {
   assert.ok(pyCode.includes('_on_show_notification'), 'A desktop futtatónak tartalmaznia kell a HTML5 értesítés-kezelést');
   assert.ok(pyCode.includes('_on_permission_request'), 'A desktop futtatónak tartalmaznia kell a biztonságos jogosultságkezelést');
   assert.ok(pyCode.includes('move_tab'), 'A desktop futtatónak támogatnia kell a fülek átrendezését');
+  assert.ok(pyCode.includes('EDIT_TAB'), 'A desktop futtatónak támogatnia kell a szolgáltatások szerkesztését');
   assert.ok(pyCode.includes('toggle_tab_notifications'), 'A desktop futtatónak támogatnia kell az értesítések fülönkénti némítását');
   assert.ok(pyCode.includes('open_external_uri'), 'A desktop futtatónak tartalmaznia kell a külső linkek megnyitását');
   assert.ok(pyCode.includes('_on_decide_policy'), 'A desktop futtatónak kezelnie kell a decide-policy szignált');

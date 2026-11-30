@@ -104,7 +104,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.13"
+APP_VERSION = "1.14"
 INSTANCE_SOCKET_NAME = "tabbedclient.sock"
 
 
@@ -727,6 +727,7 @@ class TabbedClientWindow(Gtk.Window):
         self.tab_webviews = {}
         self.previous_tab_id = None
         self.current_welcome_view = "dashboard"
+        self.editing_tab_id = None
         self._current_sidebar_width = None
         self._last_button_event = None
         self._context_menu = None
@@ -2719,6 +2720,10 @@ class TabbedClientWindow(Gtk.Window):
         menu.append(item_reload)
 
         if has_service and target_tab:
+            item_edit = self._create_icon_menu_item("document-edit-symbolic", "Szolgáltatás szerkesztése")
+            item_edit.connect("activate", lambda *_: self.open_edit_tab_modal(target_service_id))
+            menu.append(item_edit)
+
             # Értesítések némítása / feloldása
             is_muted = not target_tab.get("notificationsEnabled", True)
             mute_icon = "audio-volume-high-symbolic" if is_muted else "audio-volume-muted-symbolic"
@@ -2855,6 +2860,8 @@ class TabbedClientWindow(Gtk.Window):
             "tabs": normalized_tabs,
             "profiles": self.config.get("profiles", []),
             "view": self.current_welcome_view,
+            "editingTab": next((t for t in normalized_tabs if t.get("id") == self.editing_tab_id), None)
+            if self.current_welcome_view == "edit-tab" and self.editing_tab_id else None,
             "settings": {
                 "theme": self.config.get("theme", "slate"),
                 "sidebarCollapsed": collapsed,
@@ -2906,16 +2913,26 @@ class TabbedClientWindow(Gtk.Window):
         self.set_title(f"{title} — TabbedClient")
         self.sync_all_views()
 
+    def open_edit_tab_modal(self, tab_id: str):
+        if not tab_id:
+            return
+        self.editing_tab_id = tab_id
+        self.show_welcome_modal("edit-tab")
+
     def show_welcome_modal(self, view_name: str):
         current_active = self.config.get("activeTabId")
         if current_active and current_active != "home":
             self.previous_tab_id = current_active
+        if view_name != "edit-tab":
+            self.editing_tab_id = None
         self.current_welcome_view = view_name
         self.config["activeTabId"] = None
         self.stack.set_visible_child_name("welcome")
         self.stack.show_all()
         if view_name == "settings":
             self.set_title("Beállítások — TabbedClient")
+        elif view_name == "edit-tab":
+            self.set_title("Szolgáltatás szerkesztése — TabbedClient")
         elif view_name == "add-tab":
             self.set_title("Új szolgáltatás felvétele — TabbedClient")
         else:
@@ -2923,6 +2940,7 @@ class TabbedClientWindow(Gtk.Window):
         self.sync_all_views()
 
     def cancel_welcome_modal(self):
+        self.editing_tab_id = None
         tabs = self.config.get("tabs", [])
         if self.previous_tab_id and any(t["id"] == self.previous_tab_id for t in tabs):
             target = self.previous_tab_id
@@ -3034,9 +3052,42 @@ class TabbedClientWindow(Gtk.Window):
                 "faviconUrl": _default_favicon_url(url),
                 "zoomLevel": 1.0
             }
+            self.editing_tab_id = None
             self.config.setdefault("tabs", []).append(new_tab)
             save_config(self.config)
             self.switch_to_tab(new_tab["id"])
+
+        elif msg_type == "EDIT_TAB":
+            tab_obj = msg.get("tab") if isinstance(msg.get("tab"), dict) else msg
+            tab_id = tab_obj.get("id") or tab_obj.get("tabId") or self.editing_tab_id
+            target_tab = next((t for t in self.config.get("tabs", []) if t.get("id") == tab_id), None)
+            if target_tab:
+                old_url = target_tab.get("url", "")
+                old_profile = target_tab.get("profile") or target_tab.get("profileId") or "default"
+                title = (tab_obj.get("title") or tab_obj.get("name") or target_tab.get("title") or "Szolgáltatás").strip()
+                profile = (tab_obj.get("profile") or tab_obj.get("profileId") or old_profile).strip()
+                url = (tab_obj.get("url") or old_url).strip()
+                icon = resolve_service_icon(title, url, tab_obj.get("icon", ""))
+                target_tab["title"] = title
+                target_tab["name"] = title
+                target_tab["url"] = url
+                target_tab["profile"] = profile
+                target_tab["profileId"] = profile
+                target_tab["icon"] = icon
+                target_tab["favicon"] = ""
+                target_tab["faviconUrl"] = _default_favicon_url(url)
+                if (url != old_url or profile != old_profile) and tab_id in self.webviews:
+                    self.tab_webviews.pop(tab_id, None)
+                    widget = self.webviews.pop(tab_id)
+                    self.stack.remove(widget)
+                    widget.destroy()
+                save_config(self.config)
+            self.editing_tab_id = None
+            self.current_welcome_view = "dashboard"
+            if target_tab:
+                self.switch_to_tab(tab_id)
+            else:
+                self.sync_all_views()
 
         elif msg_type == "DELETE_TAB":
             tab_id = msg.get("id") or msg.get("tabId")

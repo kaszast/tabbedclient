@@ -16,7 +16,7 @@ use tauri::{
     Window, WindowEvent,
 };
 
-const APP_VERSION: &str = "1.13";
+const APP_VERSION: &str = "1.14";
 const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
 const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -81,10 +81,16 @@ struct TabItem {
     favicon: String,
     #[serde(default)]
     favicon_url: String,
+    #[serde(default = "default_zoom")]
+    zoom_level: f64,
 }
 
 fn default_profile() -> String {
     "default".to_string()
+}
+
+fn default_zoom() -> f64 {
+    1.0
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -124,6 +130,7 @@ impl Default for AppConfig {
                 order: 0,
                 favicon: String::new(),
                 favicon_url: "https://mail.google.com/favicon.ico".into(),
+                zoom_level: 1.0,
             },
             TabItem {
                 id: "tab-slack".into(),
@@ -138,6 +145,7 @@ impl Default for AppConfig {
                 order: 1,
                 favicon: String::new(),
                 favicon_url: "https://app.slack.com/favicon.ico".into(),
+                zoom_level: 1.0,
             },
             TabItem {
                 id: "tab-whatsapp".into(),
@@ -152,6 +160,7 @@ impl Default for AppConfig {
                 order: 2,
                 favicon: String::new(),
                 favicon_url: "https://web.whatsapp.com/favicon.ico".into(),
+                zoom_level: 1.0,
             },
             TabItem {
                 id: "tab-telegram".into(),
@@ -166,6 +175,7 @@ impl Default for AppConfig {
                 order: 3,
                 favicon: String::new(),
                 favicon_url: "https://web.telegram.org/favicon.ico".into(),
+                zoom_level: 1.0,
             },
             TabItem {
                 id: "tab-calendar".into(),
@@ -180,6 +190,7 @@ impl Default for AppConfig {
                 order: 4,
                 favicon: String::new(),
                 favicon_url: "https://calendar.google.com/favicon.ico".into(),
+                zoom_level: 1.0,
             },
             TabItem {
                 id: "tab-notion".into(),
@@ -194,6 +205,7 @@ impl Default for AppConfig {
                 order: 5,
                 favicon: String::new(),
                 favicon_url: "https://www.notion.so/favicon.ico".into(),
+                zoom_level: 1.0,
             },
         ];
         Self {
@@ -213,6 +225,7 @@ struct AppState {
     profiles_dir: Mutex<PathBuf>,
     created_tabs: Mutex<HashSet<String>>,
     welcome_view: Mutex<String>,
+    editing_tab_id: Mutex<Option<String>>,
     context_tab_id: Mutex<Option<String>>,
 }
 
@@ -224,6 +237,7 @@ impl Default for AppState {
             profiles_dir: Mutex::new(PathBuf::from("profiles")),
             created_tabs: Mutex::new(HashSet::new()),
             welcome_view: Mutex::new("dashboard".to_string()),
+            editing_tab_id: Mutex::new(None),
             context_tab_id: Mutex::new(None),
         }
     }
@@ -263,6 +277,9 @@ fn load_or_init_config(config_path: &PathBuf) -> AppConfig {
                 }
                 if t.profile_id.is_empty() {
                     t.profile_id = t.profile.clone();
+                }
+                if t.zoom_level < 0.25 || t.zoom_level > 5.0 || t.zoom_level.is_nan() {
+                    t.zoom_level = 1.0;
                 }
             }
             return cfg;
@@ -323,6 +340,12 @@ fn sync_all_views<R: Runtime>(app: &AppHandle<R>) {
     let payload = {
         let cfg = state.config.lock().unwrap();
         let view = state.welcome_view.lock().unwrap().clone();
+        let editing_tab = if view == "edit-tab" {
+            let edit_id = state.editing_tab_id.lock().unwrap().clone();
+            edit_id.and_then(|eid| cfg.tabs.iter().find(|t| t.id == eid).cloned())
+        } else {
+            None
+        };
         json!({
             "version": APP_VERSION,
             "theme": cfg.theme,
@@ -330,7 +353,8 @@ fn sync_all_views<R: Runtime>(app: &AppHandle<R>) {
             "activeTabId": cfg.active_tab_id.clone().unwrap_or_else(|| "home".to_string()),
             "settings": cfg.settings,
             "tabs": cfg.tabs,
-            "view": view
+            "view": view,
+            "editingTab": editing_tab
         })
     };
     if let Ok(serialized) = serde_json::to_string(&payload) {
@@ -390,10 +414,11 @@ fn extract_real_target_url(uri: &str) -> String {
     if let Ok(parsed) = Url::parse(uri) {
         let host = parsed.host_str().unwrap_or("").to_lowercase();
         let path = parsed.path().to_lowercase();
-        let is_redirector = (host.contains("google.") && path == "/url")
+        let is_redirector = (host.contains("google.") && path.starts_with("/url"))
             || host.starts_with("l.messenger.")
             || host.starts_with("l.facebook.")
             || host.starts_with("lm.facebook.")
+            || host.contains("slack-redir.net")
             || host.contains("safelinks.protection.outlook.com");
         if is_redirector {
             for (k, v) in parsed.query_pairs() {
@@ -418,7 +443,7 @@ fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
         return false;
     }
     if scheme != "http" && scheme != "https" {
-        return !matches!(scheme.as_str(), "tg" | "tel" | "sms");
+        return true;
     }
     if is_auth_or_login_url(&real_target) {
         return false;
@@ -448,7 +473,15 @@ fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
         return false;
     }
     let same_google = (base_host.ends_with("google.com") || base_host.ends_with("gmail.com"))
-        && (target_host.ends_with("google.com") || target_host.ends_with("gstatic.com") || target_host.ends_with("googleusercontent.com"));
+        && (target_host.starts_with("mail.google.")
+            || target_host.starts_with("chat.google.")
+            || target_host.starts_with("meet.google.")
+            || target_host.starts_with("contacts.google.")
+            || target_host.starts_with("accounts.google.")
+            || target_host.starts_with("apis.google.")
+            || target_host.starts_with("clients6.google.")
+            || target_host.ends_with("gstatic.com")
+            || target_host.ends_with("googleusercontent.com"));
     if same_google {
         return false;
     }
@@ -471,18 +504,20 @@ fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
 
 fn open_external_url(url: &str) {
     let real_url = extract_real_target_url(url);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", &real_url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(&real_url).spawn();
+    if tauri_plugin_opener::open_url(&real_url, None::<&str>).is_err() {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let _ = std::process::Command::new("rundll32")
+                .args(["url.dll,FileProtocolHandler", &real_url])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = std::process::Command::new("xdg-open").arg(&real_url).spawn();
+        }
     }
 }
 
@@ -574,8 +609,35 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
     let app_handle_popup = app.clone();
     let data_dir_popup = data_dir.clone();
 
+    let external_link_script = r#"(function(){
+      if (window.__tabbedExternalHooked) return;
+      window.__tabbedExternalHooked = true;
+      function interceptLink(e) {
+        var el = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+        if (!el) return;
+        var raw = el.getAttribute('href') || '';
+        if (!raw || raw.startsWith('#') || raw.toLowerCase().startsWith('javascript:')) return;
+        var full = el.href || raw;
+        var lower = full.toLowerCase();
+        var isHttp = lower.startsWith('http://') || lower.startsWith('https://');
+        var isInternalPseudo = lower.startsWith('about:') || lower.startsWith('blob:') || lower.startsWith('data:');
+        var isCtrl = (e.type === 'click' && (e.ctrlKey || e.metaKey) && e.button === 0);
+        var isMiddle = (e.type === 'auxclick' && e.button === 1);
+        if ((!isHttp && !isInternalPseudo) || isCtrl || isMiddle) {
+          e.preventDefault();
+          e.stopPropagation();
+          window.open(full, '_blank', 'noopener');
+        }
+      }
+      document.addEventListener('click', interceptLink, true);
+      document.addEventListener('auxclick', interceptLink, true);
+    })();"#;
+
     let builder = WebviewBuilder::new(label.clone(), WebviewUrl::External(parsed_url))
         .data_directory(data_dir)
+        .disable_drag_drop_handler()
+        .zoom_hotkeys_enabled(true)
+        .initialization_script(external_link_script)
         .on_navigation(move |target_url| {
             let s = target_url.as_str();
             if is_external_link(&base_url_nav, s) {
@@ -597,18 +659,38 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
             let pid = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
             let popup_label = format!("popup-{}", pid);
             let base_inner = base_url_popup.clone();
+            let base_inner_nw = base_url_popup.clone();
+            let app_popup_nav = app_handle_popup.clone();
+            let popup_label_nav = popup_label.clone();
             let popup_builder =
                 WebviewWindowBuilder::new(&app_handle_popup, popup_label, WebviewUrl::External(url))
                     .data_directory(data_dir_popup.clone())
+                    .disable_drag_drop_handler()
+                    .zoom_hotkeys_enabled(true)
                     .window_features(features)
                     .title("TabbedClient")
                     .on_navigation(move |u| {
                         let us = u.as_str();
                         if is_external_link(&base_inner, us) {
                             open_external_url(us);
+                            if let Some(pw) = app_popup_nav.get_webview_window(&popup_label_nav) {
+                                let _ = pw.close();
+                            }
                             return false;
                         }
                         true
+                    })
+                    .on_new_window(move |u, _| {
+                        let us = u.as_str();
+                        if !us.is_empty()
+                            && !us.starts_with("about:")
+                            && !us.starts_with("javascript:")
+                            && is_external_link(&base_inner_nw, us)
+                        {
+                            open_external_url(us);
+                            return NewWindowResponse::Deny;
+                        }
+                        NewWindowResponse::Allow
                     });
             match popup_builder.build() {
                 Ok(popup_win) => NewWindowResponse::Create { window: popup_win },
@@ -651,6 +733,9 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
         LogicalPosition::new(sidebar_w, 0.0),
         LogicalSize::new(content_w, win_h),
     ) {
+        if (tab.zoom_level - 1.0).abs() > 0.001 {
+            let _ = wv.set_zoom(tab.zoom_level);
+        }
         let _ = wv.hide();
         state.created_tabs.lock().unwrap().insert(tab.id.clone());
     }
@@ -713,6 +798,9 @@ fn switch_to_tab<R: Runtime>(app: &AppHandle<R>, target_id: &str) {
 
 fn show_welcome_modal<R: Runtime>(app: &AppHandle<R>, view_name: &str) {
     let state = app.state::<AppState>();
+    if view_name != "edit-tab" {
+        *state.editing_tab_id.lock().unwrap() = None;
+    }
     *state.welcome_view.lock().unwrap() = view_name.to_string();
     switch_to_tab(app, "home");
 }
@@ -738,6 +826,7 @@ fn show_sidebar_context_menu<R: Runtime>(app: &AppHandle<R>, tab_id: &str) {
     let Ok(item_home) = MenuItem::with_id(app, "ctx_home", "Kezdőlap", true, None::<&str>) else { return; };
     let Ok(item_reset) = MenuItem::with_id(app, "ctx_reset", "Visszatérés a kezdőoldalra", has_service, None::<&str>) else { return; };
     let Ok(item_reload) = MenuItem::with_id(app, "ctx_reload", "Frissítés", has_service, None::<&str>) else { return; };
+    let Ok(item_edit) = MenuItem::with_id(app, "ctx_edit", "Szolgáltatás szerkesztése", has_service, None::<&str>) else { return; };
     let mute_label = if is_muted { "Értesítések engedélyezése" } else { "Értesítések némítása" };
     let Ok(item_mute) = MenuItem::with_id(app, "ctx_mute", mute_label, has_service, None::<&str>) else { return; };
     let Ok(item_up) = MenuItem::with_id(app, "ctx_up", "Mozgatás feljebb", has_service && idx > 0, None::<&str>) else { return; };
@@ -745,7 +834,7 @@ fn show_sidebar_context_menu<R: Runtime>(app: &AppHandle<R>, tab_id: &str) {
     let Ok(sep) = PredefinedMenuItem::separator(app) else { return; };
     let Ok(item_del) = MenuItem::with_id(app, "ctx_delete", "Szolgáltatás törlése", has_service, None::<&str>) else { return; };
 
-    if let Ok(menu) = Menu::with_items(app, &[&item_home, &item_reset, &item_reload, &item_mute, &item_up, &item_down, &sep, &item_del]) {
+    if let Ok(menu) = Menu::with_items(app, &[&item_home, &item_reset, &item_reload, &item_edit, &item_mute, &item_up, &item_down, &sep, &item_del]) {
         let _ = win.popup_menu(&menu);
     }
 }
@@ -808,6 +897,7 @@ async fn ui_ipc(app: AppHandle, payload: Value) -> Result<(), String> {
         "OPEN_ADD_TAB" => show_welcome_modal(&app, "add-tab"),
         "OPEN_SETTINGS" => show_welcome_modal(&app, "settings"),
         "CANCEL_MODAL" => {
+            *state.editing_tab_id.lock().unwrap() = None;
             *state.welcome_view.lock().unwrap() = "dashboard".to_string();
             sync_all_views(&app);
         }
@@ -817,6 +907,7 @@ async fn ui_ipc(app: AppHandle, payload: Value) -> Result<(), String> {
                 .or_else(|| payload.get("tabId"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("home");
+            *state.editing_tab_id.lock().unwrap() = None;
             *state.welcome_view.lock().unwrap() = "dashboard".to_string();
             switch_to_tab(&app, tab_id);
         }
@@ -919,6 +1010,7 @@ async fn ui_ipc(app: AppHandle, payload: Value) -> Result<(), String> {
                 order: 0,
                 favicon: String::new(),
                 favicon_url: format!("{}/favicon.ico", url.trim_end_matches('/')),
+                zoom_level: 1.0,
             };
             {
                 let mut cfg = state.config.lock().unwrap();
@@ -927,9 +1019,74 @@ async fn ui_ipc(app: AppHandle, payload: Value) -> Result<(), String> {
                     t.order = i;
                 }
             }
+            *state.editing_tab_id.lock().unwrap() = None;
             *state.welcome_view.lock().unwrap() = "dashboard".to_string();
             save_config_to_disk(&state);
             switch_to_tab(&app, &new_id);
+        }
+        "EDIT_TAB" => {
+            let fallback_id = state.editing_tab_id.lock().unwrap().clone().unwrap_or_default();
+            let tid = payload
+                .get("id")
+                .or_else(|| payload.get("tabId"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(&fallback_id)
+                .to_string();
+            let mut recreate_webview = false;
+            let mut found = false;
+            if !tid.is_empty() {
+                let mut cfg = state.config.lock().unwrap();
+                if let Some(t) = cfg.tabs.iter_mut().find(|t| t.id == tid) {
+                    found = true;
+                    let old_url = t.url.clone();
+                    let old_profile = if t.profile_id.is_empty() { t.profile.clone() } else { t.profile_id.clone() };
+                    let title = payload
+                        .get("title")
+                        .or_else(|| payload.get("name"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| t.title.clone());
+                    let profile = payload
+                        .get("profile")
+                        .or_else(|| payload.get("profileId"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| old_profile.clone());
+                    let url = payload
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| old_url.clone());
+                    let explicit_icon = payload.get("icon").and_then(|v| v.as_str()).unwrap_or("");
+                    let icon = resolve_service_icon(&title, &url, explicit_icon);
+                    t.title = title.clone();
+                    t.name = title;
+                    t.url = url.clone();
+                    t.profile = profile.clone();
+                    t.profile_id = profile.clone();
+                    t.icon = icon;
+                    t.favicon = String::new();
+                    t.favicon_url = format!("{}/favicon.ico", url.trim_end_matches('/'));
+                    recreate_webview = url != old_url || profile != old_profile;
+                }
+            }
+            if recreate_webview {
+                state.created_tabs.lock().unwrap().remove(&tid);
+                if let Some(wv) = app.get_webview(&webview_label_for_tab(&tid)) {
+                    let _ = wv.close();
+                }
+            }
+            *state.editing_tab_id.lock().unwrap() = None;
+            *state.welcome_view.lock().unwrap() = "dashboard".to_string();
+            if found {
+                save_config_to_disk(&state);
+                switch_to_tab(&app, &tid);
+            } else {
+                sync_all_views(&app);
+            }
         }
         "DELETE_TAB" => {
             if let Some(tid) = payload.get("id").or_else(|| payload.get("tabId")).and_then(|v| v.as_str()) {
@@ -961,6 +1118,14 @@ async fn ui_ipc(app: AppHandle, payload: Value) -> Result<(), String> {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(win) = app.get_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![ui_ipc])
         .on_menu_event(|app_h, event| {
@@ -968,6 +1133,12 @@ fn main() {
             let target_tid = state.context_tab_id.lock().unwrap().clone();
             match event.id.as_ref() {
                 "ctx_home" => switch_to_tab(app_h, "home"),
+                "ctx_edit" => {
+                    if let Some(tid) = target_tid {
+                        *state.editing_tab_id.lock().unwrap() = Some(tid);
+                        show_welcome_modal(app_h, "edit-tab");
+                    }
+                }
                 "ctx_reset" => {
                     if let Some(tid) = target_tid {
                         let url_opt = state.config.lock().unwrap().tabs.iter().find(|t| t.id == tid).map(|t| t.url.clone());

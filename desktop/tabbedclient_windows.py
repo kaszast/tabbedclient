@@ -22,7 +22,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(BASE_DIR, "src")
 TEMPLATE_CONFIG_PATH = os.path.join(BASE_DIR, "data", "config.json.template")
 FALLBACK_CONFIG_PATH = os.path.join(BASE_DIR, "data", "config.json")
-APP_VERSION = "1.13"
+APP_VERSION = "1.14"
 
 
 def resolve_windows_paths():
@@ -157,6 +157,23 @@ def handle_ui_ipc(msg: dict) -> dict:
         cfg.setdefault("tabs", []).append(new_tab)
         save_config(cfg)
         launch_service_window(new_tab)
+    elif msg_type == "EDIT_TAB":
+        tab_id = msg.get("id") or msg.get("tabId")
+        title = (msg.get("title") or msg.get("name") or "").strip()
+        profile = (msg.get("profile") or msg.get("profileId") or "").strip()
+        url = (msg.get("url") or "").strip()
+        for t in cfg.get("tabs", []):
+            if t.get("id") == tab_id:
+                if title:
+                    t["title"] = title
+                    t["name"] = title
+                if url:
+                    t["url"] = url
+                if profile:
+                    t["profile"] = profile
+                    t["profileId"] = profile
+                break
+        save_config(cfg)
     elif msg_type == "DELETE_TAB":
         tab_id = msg.get("id") or msg.get("tabId")
         cfg["tabs"] = [t for t in cfg.get("tabs", []) if t.get("id") != tab_id]

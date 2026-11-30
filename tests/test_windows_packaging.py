@@ -24,7 +24,7 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         with open(tauri_conf, "r", encoding="utf-8") as f:
             cfg = json.load(f)
 
-        self.assertEqual(cfg.get("version"), "1.13.0")
+        self.assertEqual(cfg.get("version"), "1.14.0")
         bundle = cfg.get("bundle", {})
         self.assertIn("icons/icon.ico", bundle.get("icon", []))
         win_cfg = bundle.get("windows", {})
@@ -36,8 +36,14 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         with open(cargo_toml, "r", encoding="utf-8") as f:
             cargo = f.read()
         self.assertIn('features = ["tray-icon", "unstable"]', cargo)
+        self.assertIn("tauri-plugin-single-instance", cargo)
+        self.assertIn("tauri-plugin-opener", cargo)
         self.assertTrue(os.path.isfile(os.path.join(self.project_root, "src-tauri", "build.rs")))
-        self.assertTrue(os.path.isfile(os.path.join(self.project_root, "src-tauri", "capabilities", "default.json")))
+        caps_path = os.path.join(self.project_root, "src-tauri", "capabilities", "default.json")
+        self.assertTrue(os.path.isfile(caps_path))
+        with open(caps_path, "r", encoding="utf-8") as f:
+            caps = json.load(f)
+        self.assertIn("opener:default", caps.get("permissions", []))
 
         main_rs = os.path.join(self.project_root, "src-tauri", "src", "main.rs")
         with open(main_rs, "r", encoding="utf-8") as f:
@@ -46,6 +52,11 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         self.assertIn("data_directory", rust_src)
         self.assertIn("ui_ipc", rust_src)
         self.assertIn("NewWindowResponse::Create", rust_src)
+        self.assertIn("tauri_plugin_single_instance::init", rust_src)
+        self.assertIn("tauri_plugin_opener::open_url", rust_src)
+        self.assertIn("disable_drag_drop_handler", rust_src)
+        self.assertIn("zoom_hotkeys_enabled(true)", rust_src)
+        self.assertIn('"EDIT_TAB"', rust_src)
 
     def test_windows_installer_kit_files_and_ci_workflow_exist(self):
         """Ellenőrzi a Windows telepítőkészlet fájljait, NSIS szkriptet és GitHub Actions workflow-t."""
@@ -93,6 +104,18 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
                 st2 = win_runner.handle_ui_ipc({"type": "SET_THEME", "theme": "nordic"})
                 self.assertEqual(st2["theme"], "nordic")
                 self.assertTrue(os.path.isfile(cfg_path))
+
+                tab_id = st2["tabs"][0]["id"]
+                st3 = win_runner.handle_ui_ipc({
+                    "type": "EDIT_TAB",
+                    "id": tab_id,
+                    "title": "Frissített Gmail",
+                    "url": "https://mail.google.com/mail/u/1",
+                    "profile": "personal"
+                })
+                self.assertEqual(st3["tabs"][0]["title"], "Frissített Gmail")
+                self.assertEqual(st3["tabs"][0]["url"], "https://mail.google.com/mail/u/1")
+                self.assertEqual(st3["tabs"][0]["profile"], "personal")
 
 
 if __name__ == "__main__":
