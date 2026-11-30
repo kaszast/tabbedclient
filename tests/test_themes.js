@@ -5,18 +5,19 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { THEMES } = require('../src/config.js');
+const { THEMES, DEFAULT_CONFIG } = require('../src/config.js');
 
 function runThemesTests() {
   console.log('--- [Teszt] Témarendszer és Stílusok Ellenőrzése ---');
 
-  // 1. Az 5 jóváhagyott téma megléte
-  const expectedThemes = ['slate', 'nordic', 'jetbrains', 'solarized', 'enterprise'];
+  // 1. A 6 jóváhagyott téma megléte és az új alapértelmezett Bento téma
+  const expectedThemes = ['bento', 'slate', 'nordic', 'jetbrains', 'solarized', 'enterprise'];
   expectedThemes.forEach(themeId => {
     assert.ok(THEMES[themeId], `A jóváhagyott témának szerepelnie kell: ${themeId}`);
     assert.ok(THEMES[themeId].name, `A témának kell név: ${themeId}`);
     assert.ok(THEMES[themeId].type, `A témának kell típus (dark/light): ${themeId}`);
   });
+  assert.strictEqual(DEFAULT_CONFIG.settings.theme, 'bento', 'Az alapértelmezett témának a bento témának kell lennie');
 
   // 2. CSS stíluslap ellenőrzése
   const cssPath = path.join(__dirname, '../src/styles.css');

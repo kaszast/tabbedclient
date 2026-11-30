@@ -7,7 +7,28 @@
   <link rel="stylesheet" href="styles.css">
   <script src="config.js"></script>
   <style>
-    body, body.theme-slate {
+    body, body.theme-bento {
+      --bg-window: #f3f6fb;
+      --bg-sidebar: #e8f1fc;
+      --bg-sidebar-hover: #dbe8fa;
+      --bg-tab-active: #3f82ed;
+      --border-color: #c5d3e6;
+      --text-main: #1b2944;
+      --text-muted: #5b6f8e;
+      --accent: #3f82ed;
+      --accent-text: #ffffff;
+      --badge-bg: #e0554e;
+      --badge-text: #ffffff;
+      --radius: 10px;
+    }
+    body.theme-bento .tab-item.active {
+      color: #ffffff;
+    }
+    body.theme-bento .tab-item.active .tab-profile {
+      background-color: rgba(255, 255, 255, 0.25);
+      color: #ffffff;
+    }
+    body.theme-slate {
       --bg-window: #0f1115;
       --bg-sidebar: #16181d;
       --bg-sidebar-hover: #21252d;
@@ -103,7 +124,7 @@
     }
   </style>
 </head>
-<body class="theme-slate desktop-sidebar-view">
+<body class="theme-bento desktop-sidebar-view">
 
   <aside class="sidebar" id="sidebar-container">
     
@@ -166,10 +187,11 @@
 
   <script>
     const cfg = window.TabbedConfig || {};
-    const THEME_KEYS = (cfg.THEMES && typeof cfg.THEMES === 'object') ? Object.keys(cfg.THEMES) : ['slate', 'nordic', 'jetbrains', 'solarized', 'enterprise'];
+    const THEME_KEYS = (cfg.THEMES && typeof cfg.THEMES === 'object') ? Object.keys(cfg.THEMES) : ['bento', 'slate', 'nordic', 'jetbrains', 'solarized', 'enterprise'];
     const THEME_NAMES = (cfg.THEMES && typeof cfg.THEMES === 'object')
       ? Object.fromEntries(Object.entries(cfg.THEMES).map(([k, v]) => [k, v.name]))
       : {
+          bento: '00. Bento Dashboard',
           slate: '01. Slate',
           nordic: '02. Nordic',
           jetbrains: '03. JetBrains',
@@ -182,7 +204,7 @@
       default: 'Alapértelmezett'
     };
 
-    let currentTheme = 'slate';
+    let currentTheme = 'bento';
     let isCollapsed = false;
     let activeTabId = 'home';
     let userTabs = [];
@@ -247,7 +269,7 @@
     }
 
     function applyTheme(theme, notifyBackend = false) {
-      if (!THEME_KEYS.includes(theme)) theme = 'slate';
+      if (!THEME_KEYS.includes(theme)) theme = 'bento';
       THEME_KEYS.forEach(t => document.body.classList.remove('theme-' + t));
       document.body.classList.add('theme-' + theme);
       currentTheme = theme;
@@ -384,7 +406,7 @@
     // Backend által meghívott szinkronizáló metódusok
     window.syncFromBackend = function(state) {
       if (!state) return;
-      const theme = state.theme || (state.settings && state.settings.theme) || 'slate';
+      const theme = state.theme || (state.settings && state.settings.theme) || 'bento';
       const collapsed = ('sidebarCollapsed' in state)
         ? state.sidebarCollapsed
         : (state.settings && state.settings.sidebarCollapsed);

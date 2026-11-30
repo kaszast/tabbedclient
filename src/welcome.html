@@ -7,7 +7,23 @@
   <script src="config.js"></script>
   <style>
     /* Beágyazott témaváltozók (garantáltan betöltődnek külső CSS késése esetén is) */
-    body, body.theme-slate {
+    body, body.theme-bento {
+      --bg-window: #f3f6fb;
+      --bg-main: #f3f6fb;
+      --bg-sidebar: #e8f1fc;
+      --bg-surface: #ffffff;
+      --bg-sidebar-hover: #dbe8fa;
+      --bg-tab-active: #3f82ed;
+      --bg-active: #e6f0fe;
+      --border-color: #c5d3e6;
+      --border: #c5d3e6;
+      --text-main: #1b2944;
+      --text-active: #1e4fb8;
+      --text-muted: #5b6f8e;
+      --accent: #3f82ed;
+      --accent-text: #ffffff;
+    }
+    body.theme-slate {
       --bg-window: #0f1115;
       --bg-main: #0f1115;
       --bg-sidebar: #16181d;
@@ -467,14 +483,14 @@
     }
   </style>
 </head>
-<body class="theme-slate" id="welcome-body">
+<body class="theme-bento" id="welcome-body">
 
   <!-- 1. KEZDŐLAP / IRÁNYÍTÓPULT NÉZET -->
   <div class="card" id="view-dashboard">
     <div class="card-header">
       <div style="display:flex; align-items:center; gap:10px;">
         <h1>TabbedClient — Kezdőlap</h1>
-        <span id="dashboard-version-badge" class="app-version-tag" style="font-size:11px; font-weight:700; color:var(--accent); background:var(--bg-main); padding:3px 9px; border-radius:12px; border:1px solid var(--border); letter-spacing:0.3px;">v1.15</span>
+        <span id="dashboard-version-badge" class="app-version-tag" style="font-size:11px; font-weight:700; color:var(--accent); background:var(--bg-main); padding:3px 9px; border-radius:12px; border:1px solid var(--border); letter-spacing:0.3px;">v1.16</span>
       </div>
       <span id="dashboard-theme-badge" style="font-size:12px; color:var(--text-muted);">Téma: Slate</span>
     </div>
@@ -608,6 +624,13 @@
 
     <div class="section-title">Elérhető színsémák (AI-neon mentes paletták)</div>
     <div class="themes-grid" id="themes-grid">
+      <button type="button" class="theme-card" data-theme="bento" onclick="chooseTheme('bento')">
+        <span class="theme-swatch" style="background:#f3f6fb; border-color:#3f82ed;"></span>
+        <div>
+          <strong style="display:block;font-size:13px;">#0 Bento Dashboard</strong>
+          <span style="font-size:11px;opacity:0.75;">Világos navy & azúrkék</span>
+        </div>
+      </button>
       <button type="button" class="theme-card" data-theme="slate" onclick="chooseTheme('slate')">
         <span class="theme-swatch" style="background:#0f172a; border-color:#3b82f6;"></span>
         <div>
@@ -659,8 +682,9 @@
   </div>
 
   <script>
-    const VALID_THEMES = ['slate', 'nordic', 'jetbrains', 'solarized', 'enterprise'];
+    const VALID_THEMES = ['bento', 'slate', 'nordic', 'jetbrains', 'solarized', 'enterprise'];
     const THEME_LABELS = {
+      bento: '00. Bento Dashboard',
       slate: '01. Slate Studio',
       nordic: '02. Nordic Light',
       jetbrains: '03. JetBrains Darcula',
@@ -669,7 +693,7 @@
     };
     let selectedProfile = 'work';
     let currentState = {
-      theme: 'slate',
+      theme: 'bento',
       tabs: [],
       activeTabId: null,
       view: 'dashboard'
@@ -726,7 +750,7 @@
     }
 
     function applyThemeClass(themeId) {
-      const valid = VALID_THEMES.includes(themeId) ? themeId : 'slate';
+      const valid = VALID_THEMES.includes(themeId) ? themeId : 'bento';
       currentState.theme = valid;
       VALID_THEMES.forEach(t => document.body.classList.remove('theme-' + t));
       document.body.classList.add('theme-' + valid);
@@ -1040,7 +1064,7 @@
         const verBadge = document.getElementById('dashboard-version-badge');
         if (verBadge) verBadge.textContent = 'v' + state.version;
       }
-      const theme = state.theme || (state.settings && state.settings.theme) || 'slate';
+      const theme = state.theme || (state.settings && state.settings.theme) || 'bento';
       applyThemeClass(theme);
       if (Array.isArray(state.tabs)) currentState.tabs = state.tabs;
       if ('activeTabId' in state) currentState.activeTabId = state.activeTabId;
@@ -1065,7 +1089,7 @@
     };
 
     window.addEventListener('DOMContentLoaded', () => {
-      applyThemeClass('slate');
+      applyThemeClass('bento');
       renderExistingServices();
       sendMsg({ type: 'WELCOME_READY' });
     });

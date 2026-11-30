@@ -22,7 +22,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(BASE_DIR, "src")
 TEMPLATE_CONFIG_PATH = os.path.join(BASE_DIR, "data", "config.json.template")
 FALLBACK_CONFIG_PATH = os.path.join(BASE_DIR, "data", "config.json")
-APP_VERSION = "1.15"
+APP_VERSION = "1.16"
 
 
 def resolve_windows_paths():
@@ -59,11 +59,11 @@ def load_config() -> dict:
                 pass
         return {
             "version": APP_VERSION,
-            "theme": "slate",
+            "theme": "bento",
             "sidebarCollapsed": False,
             "activeTabId": "home",
             "settings": {
-                "theme": "slate",
+                "theme": "bento",
                 "sidebarCollapsed": False,
                 "minimizeToTrayOnClose": True,
                 "startMinimized": False,
@@ -125,7 +125,7 @@ def handle_ui_ipc(msg: dict) -> dict:
     cfg = load_config()
 
     if msg_type == "SET_THEME":
-        theme = msg.get("theme", "slate")
+        theme = msg.get("theme", "bento")
         cfg["theme"] = theme
         cfg.setdefault("settings", {})["theme"] = theme
         save_config(cfg)

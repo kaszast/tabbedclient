@@ -100,15 +100,15 @@
       this.webviewContainer = document.getElementById('webview-container');
     }
 
-    // 3. Témarendszer (5 Jóváhagyott Stílus)
+    // 3. Témarendszer (6 Jóváhagyott Stílus)
     initTheme() {
-      const savedTheme = this.config.settings.theme || 'slate';
+      const savedTheme = this.config.settings.theme || 'bento';
       this.setTheme(savedTheme, false);
     }
 
     setTheme(themeId, save = true) {
       if (!window.TabbedConfig.THEMES[themeId]) {
-        themeId = 'slate';
+        themeId = 'bento';
       }
       
       // Előző téma osztályok eltávolítása
@@ -123,7 +123,7 @@
     }
 
     cycleTheme() {
-      const current = this.config.settings.theme || 'slate';
+      const current = this.config.settings.theme || 'bento';
       const currentIndex = this.themeKeys.indexOf(current);
       const nextIndex = (currentIndex + 1) % this.themeKeys.length;
       this.setTheme(this.themeKeys[nextIndex]);

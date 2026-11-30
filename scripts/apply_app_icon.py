@@ -6,7 +6,7 @@ import cairo
 from PIL import Image
 
 BASE_DIR = "/home/maci/antigravity/tabbetclient"
-SVG_SRC = os.path.join(BASE_DIR, "resources", "icons", "design-5.svg")
+SVG_SRC = os.path.join(BASE_DIR, "resources", "icons", "bento-dashboard.svg")
 ICONS_DIR = os.path.join(BASE_DIR, "src-tauri", "icons")
 os.makedirs(ICONS_DIR, exist_ok=True)
 

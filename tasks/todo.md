@@ -96,3 +96,7 @@
 - [x] Windows külső link-megnyitás finomhangolása (`Ctrl+bal klikk`, all-frames, főszálas indítás, v1.15):
   - [x] `initialization_script_for_all_frames`, kényszerített külső URL (`Ctrl`/középső klikk és nem-HTTP sémák), `app.run_on_main_thread` + `spawn_external_open` és pontosított Google/auth URL szűrés
   - [x] Verziószám 1.15-re növelve, tesztek (`npm test` 9/9 zöld) és `dist/` csomagok újraépítve
+- [x] Új alapértelmezett `bento` téma és új alkalmazásikon (v1.16):
+  - [x] `resources/icons/bento-dashboard.svg` megrajzolása a kért bal oldali ikon alapján, `src-tauri/icons/*` (PNG-k, SVG, ICO, tray) újragenerálása
+  - [x] `bento` téma felvétele és alapértelmezetté tétele minden felületen és backendben (`styles.css`, `config.js`, `welcome.html`, `sidebar.html`, `index.html`, `app.js`, `tabbedclient.py`, `tabbedclient_windows.py`, `main.rs`, `config.json.template`)
+  - [x] Verziószám 1.16-ra növelve, tesztek (`npm test` 9/9 zöld) és `dist/` csomagok újraépítve

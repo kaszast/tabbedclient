@@ -16,7 +16,7 @@ use tauri::{
     Window, WindowEvent,
 };
 
-const APP_VERSION: &str = "1.15";
+const APP_VERSION: &str = "1.16";
 const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
 const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -49,7 +49,7 @@ impl Default for AppSettings {
 }
 
 fn default_theme() -> String {
-    "slate".to_string()
+    "bento".to_string()
 }
 
 fn default_true() -> bool {
@@ -210,7 +210,7 @@ impl Default for AppConfig {
         ];
         Self {
             version: APP_VERSION.to_string(),
-            theme: "slate".to_string(),
+            theme: "bento".to_string(),
             sidebar_collapsed: false,
             active_tab_id: Some("home".to_string()),
             settings: AppSettings::default(),

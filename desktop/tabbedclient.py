@@ -104,7 +104,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.15"
+APP_VERSION = "1.16"
 INSTANCE_SOCKET_NAME = "tabbedclient.sock"
 
 
@@ -230,17 +230,17 @@ def setup_single_instance_server(activate_callback, quit_callback=None):
         print(f"[SingleInstance Server Error] {err}", file=sys.stderr)
         return None
 
-VALID_THEMES = ["slate", "nordic", "jetbrains", "solarized", "enterprise"]
+VALID_THEMES = ["bento", "slate", "nordic", "jetbrains", "solarized", "enterprise"]
 SIDEBAR_EXPANDED_WIDTH = 220
 SIDEBAR_COLLAPSED_WIDTH = 48
 
 DEFAULT_CONFIG = {
     "version": APP_VERSION,
-    "theme": "slate",
+    "theme": "bento",
     "sidebarCollapsed": False,
     "activeTabId": None,
     "settings": {
-        "theme": "slate",
+        "theme": "bento",
         "sidebarCollapsed": False,
         "minimizeToTrayOnClose": True,
         "startMinimized": False,
@@ -562,7 +562,7 @@ def load_config():
                         cfg["theme"] = data["theme"]
                         cfg["settings"]["theme"] = data["theme"]
                     else:
-                        cfg["theme"] = cfg["settings"].get("theme", "slate")
+                        cfg["theme"] = cfg["settings"].get("theme", "bento")
 
                     if "sidebarCollapsed" in data:
                         cfg["sidebarCollapsed"] = data["sidebarCollapsed"]
@@ -575,8 +575,8 @@ def load_config():
             print(f"[WARN] Konfiguráció betöltési hiba ({err}), alapértelmezett használata.", file=sys.stderr)
 
     if cfg["theme"] not in VALID_THEMES:
-        cfg["theme"] = "slate"
-        cfg["settings"]["theme"] = "slate"
+        cfg["theme"] = "bento"
+        cfg["settings"]["theme"] = "bento"
 
     # Fülek normalizálása
     normalized = []
@@ -636,14 +636,14 @@ def save_config(cfg):
             pass
         if "settings" not in cfg or not isinstance(cfg["settings"], dict):
             cfg["settings"] = {
-                "theme": cfg.get("theme", "slate"),
+                "theme": cfg.get("theme", "bento"),
                 "sidebarCollapsed": bool(cfg.get("sidebarCollapsed", False)),
                 "minimizeToTrayOnClose": True,
                 "startMinimized": False,
                 "hardwareAcceleration": True
             }
         # Kétirányú szinkronban tartás a specifikáció és a meglévő kód között
-        cfg["theme"] = cfg["settings"].get("theme", cfg.get("theme", "slate"))
+        cfg["theme"] = cfg["settings"].get("theme", cfg.get("theme", "bento"))
         cfg["sidebarCollapsed"] = bool(cfg["settings"].get("sidebarCollapsed", cfg.get("sidebarCollapsed", False)))
         
         with open(CONFIG_PATH, "w", encoding="utf-8") as f:
@@ -2854,7 +2854,7 @@ class TabbedClientWindow(Gtk.Window):
         settings = self.config.get("settings", {})
         payload = {
             "version": APP_VERSION,
-            "theme": self.config.get("theme", "slate"),
+            "theme": self.config.get("theme", "bento"),
             "sidebarCollapsed": collapsed,
             "activeTabId": self.config.get("activeTabId") or "home",
             "tabs": normalized_tabs,
@@ -2863,7 +2863,7 @@ class TabbedClientWindow(Gtk.Window):
             "editingTab": next((t for t in normalized_tabs if t.get("id") == self.editing_tab_id), None)
             if self.current_welcome_view == "edit-tab" and self.editing_tab_id else None,
             "settings": {
-                "theme": self.config.get("theme", "slate"),
+                "theme": self.config.get("theme", "bento"),
                 "sidebarCollapsed": collapsed,
                 "minimizeToTrayOnClose": settings.get("minimizeToTrayOnClose", True),
                 "startMinimized": settings.get("startMinimized", False),
@@ -2978,7 +2978,7 @@ class TabbedClientWindow(Gtk.Window):
             self.sync_all_views()
 
         elif msg_type == "SET_THEME":
-            theme = msg.get("theme", "slate")
+            theme = msg.get("theme", "bento")
             if theme in VALID_THEMES:
                 self.config["theme"] = theme
                 self.config.setdefault("settings", {})["theme"] = theme

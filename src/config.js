@@ -4,6 +4,12 @@
  */
 
 const THEMES = {
+  bento: {
+    id: 'bento',
+    name: '00. Bento Dashboard',
+    type: 'light',
+    description: 'Világos bento irányítópult, navy keret és azúr-menta akcentus'
+  },
   slate: {
     id: 'slate',
     name: '01. Slate Studio',
@@ -136,9 +142,9 @@ const ICONS = {
 };
 
 const DEFAULT_CONFIG = {
-  version: '1.2',
+  version: '1.16',
   settings: {
-    theme: 'slate',
+    theme: 'bento',
     sidebarCollapsed: false,
     minimizeToTrayOnClose: true,
     startMinimized: false,

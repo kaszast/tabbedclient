@@ -1,10 +1,10 @@
 {
-  "version": "1.15",
-  "theme": "slate",
+  "version": "1.16",
+  "theme": "bento",
   "sidebarCollapsed": false,
   "activeTabId": "tab-gmail",
   "settings": {
-    "theme": "slate",
+    "theme": "bento",
     "sidebarCollapsed": false,
     "minimizeToTrayOnClose": true,
     "startMinimized": false,

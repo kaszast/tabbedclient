@@ -38,8 +38,36 @@ body.sidebar-mode .sidebar {
 }
 
 /* ==========================================================================
-   AZ 5 JÓVÁHAGYOTT TÉMA (CSS Változók)
+   AZ 6 JÓVÁHAGYOTT TÉMA (CSS Változók)
    ========================================================================== */
+
+/* 0. Bento Dashboard (Alapértelmezett világos ikon-színvilág) */
+body.theme-bento {
+  --bg-window: #f3f6fb;
+  --bg-main: #f3f6fb;
+  --bg-sidebar: #e8f1fc;
+  --bg-surface: #ffffff;
+  --bg-sidebar-hover: #dbe8fa;
+  --bg-tab-active: #3f82ed;
+  --bg-active: #e6f0fe;
+  --border-color: #c5d3e6;
+  --border: #c5d3e6;
+  --text-main: #1b2944;
+  --text-active: #1e4fb8;
+  --text-muted: #5b6f8e;
+  --accent: #3f82ed;
+  --accent-text: #ffffff;
+  --badge-bg: #e0554e;
+  --badge-text: #ffffff;
+  --radius: 10px;
+}
+body.theme-bento .tab-item.active {
+  color: #ffffff;
+}
+body.theme-bento .tab-item.active .tab-profile {
+  background-color: rgba(255, 255, 255, 0.25);
+  color: #ffffff;
+}
 
 /* 1. Slate Studio (Minimalist Dark) */
 body.theme-slate {
