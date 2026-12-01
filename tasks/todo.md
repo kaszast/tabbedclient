@@ -104,3 +104,6 @@
   - [x] Induláskor alapértelmezett oldal-favicon megjelenítése fallbackkel (`site` mód minden fülön, `unreadcountfavicon` kiszűrésével)
   - [x] Ikoncsere UI a felvétel/szerkesztés nézetben (`Oldal ikonja`, `Beépített ikonok`, `Saját kép feltöltése / URL` + élő előnézet) és perzisztencia mindhárom backendben (`sidebar.html`, `welcome.html`, `config.js`, `tabbedclient.py`, `tabbedclient_windows.py`, `main.rs`)
   - [x] Verziószám 1.17-re növelve, tesztek (`npm test` 9/9 zöld) és `dist/` csomagok újraépítve
+- [x] Linux `edit-tab` háttérszinkron-ütközés javítása (v1.18):
+  - [x] `welcome.html`: `activeModalMode` védelem és `OPEN_EDIT_TAB` küldése Dashboard szerkesztéskor, hogy a háttérfülek `sync_all_views()` frissítései ne állítsák vissza az ikonválasztót `site` alapértelmezettre
+  - [x] `tabbedclient.py` és `main.rs`: `OPEN_EDIT_TAB` kezelése, `tests/test_tabs.js` VM regressziós teszt, `1.18` verzió és `dist/` csomagok újraépítése

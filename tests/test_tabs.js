@@ -82,14 +82,29 @@ function runTabsTests() {
       view: 'dashboard'
     });
     if (fileName === 'welcome.html') {
+      const tab = { id: 'tab-1', title: 'Teszt', url: 'https://www.index.hu', profile: 'personal', iconMode: 'site' };
       win.syncFromBackend({
-        theme: 'jetbrains',
+        theme: 'bento',
         sidebarCollapsed: false,
         activeTabId: 'home',
-        tabs: [{ id: 'tab-1', title: 'Teszt', url: 'https://www.index.hu', profile: 'personal' }],
+        tabs: [tab],
         view: 'edit-tab',
-        editingTab: { id: 'tab-1', title: 'Teszt', url: 'https://www.index.hu', profile: 'personal' }
+        editingTab: tab
       });
+      // Felhasználó átvált beépített ikonra és kiválasztja a 'star'-t
+      ctx.selectIconMode('builtin');
+      ctx.selectBuiltinIcon('star');
+      // Háttérből érkező syncFromBackend nem írhatja felül az aktív szerkesztés ikonmódját
+      win.syncFromBackend({
+        theme: 'bento',
+        sidebarCollapsed: false,
+        activeTabId: 'home',
+        tabs: [{ ...tab, unreadCount: 2 }],
+        view: 'edit-tab',
+        editingTab: { ...tab, unreadCount: 2 }
+      });
+      assert.strictEqual(vm.runInContext('selectedIconMode', ctx), 'builtin', 'A háttérszinkron nem állíthatja vissza az ikonmódot site-ra');
+      assert.strictEqual(vm.runInContext('selectedBuiltinIcon', ctx), 'star', 'A háttérszinkron nem írhatja felül a kiválasztott ikont');
     }
   });
 

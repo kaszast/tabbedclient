@@ -104,7 +104,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.17"
+APP_VERSION = "1.18"
 INSTANCE_SOCKET_NAME = "tabbedclient.sock"
 
 
@@ -3012,6 +3012,13 @@ class TabbedClientWindow(Gtk.Window):
 
         elif msg_type == "OPEN_ADD_TAB":
             self.show_welcome_modal("add-tab")
+
+        elif msg_type == "OPEN_EDIT_TAB":
+            tab_id = msg.get("id") or msg.get("tabId")
+            if tab_id:
+                self.editing_tab_id = tab_id
+                self.current_welcome_view = "edit-tab"
+                self.sync_all_views()
 
         elif msg_type == "OPEN_SETTINGS":
             self.show_welcome_modal("settings")

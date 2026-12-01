@@ -16,7 +16,7 @@ use tauri::{
     Window, WindowEvent,
 };
 
-const APP_VERSION: &str = "1.17";
+const APP_VERSION: &str = "1.18";
 const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
 const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -1011,6 +1011,13 @@ async fn ui_ipc(app: AppHandle, payload: Value) -> Result<(), String> {
             }
         }
         "OPEN_ADD_TAB" => show_welcome_modal(&app, "add-tab"),
+        "OPEN_EDIT_TAB" => {
+            if let Some(tid) = payload.get("id").or_else(|| payload.get("tabId")).and_then(|v| v.as_str()) {
+                *state.editing_tab_id.lock().unwrap() = Some(tid.to_string());
+                *state.welcome_view.lock().unwrap() = "edit-tab".to_string();
+                sync_all_views(&app);
+            }
+        }
         "OPEN_SETTINGS" => show_welcome_modal(&app, "settings"),
         "CANCEL_MODAL" => {
             *state.editing_tab_id.lock().unwrap() = None;

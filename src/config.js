@@ -146,7 +146,7 @@ const ICONS = {
 };
 
 const DEFAULT_CONFIG = {
-  version: '1.17',
+  version: '1.18',
   settings: {
     theme: 'bento',
     sidebarCollapsed: false,
