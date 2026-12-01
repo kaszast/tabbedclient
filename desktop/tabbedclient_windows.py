@@ -22,7 +22,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(BASE_DIR, "src")
 TEMPLATE_CONFIG_PATH = os.path.join(BASE_DIR, "data", "config.json.template")
 FALLBACK_CONFIG_PATH = os.path.join(BASE_DIR, "data", "config.json")
-APP_VERSION = "1.16"
+APP_VERSION = "1.17"
 
 
 def resolve_windows_paths():
@@ -143,11 +143,17 @@ def handle_ui_ipc(msg: dict) -> dict:
         title = (msg.get("title") or msg.get("name") or "Új szolgáltatás").strip()
         profile = msg.get("profile") or msg.get("profileId") or "work"
         url = (msg.get("url") or "https://example.com").strip()
+        icon_mode = str(msg.get("iconMode") or ("custom" if msg.get("customIcon") else "site")).strip()
+        custom_icon = str(msg.get("customIcon") or "").strip()
+        icon = str(msg.get("icon") or "").strip()
         new_tab = {
             "id": f"tab-{uuid.uuid4().hex[:8]}",
             "title": title,
             "name": title,
             "url": url,
+            "icon": icon,
+            "iconMode": icon_mode if icon_mode in ("site", "builtin", "custom") else "site",
+            "customIcon": custom_icon,
             "profile": profile,
             "profileId": profile,
             "notificationsEnabled": True,
@@ -162,6 +168,9 @@ def handle_ui_ipc(msg: dict) -> dict:
         title = (msg.get("title") or msg.get("name") or "").strip()
         profile = (msg.get("profile") or msg.get("profileId") or "").strip()
         url = (msg.get("url") or "").strip()
+        icon_mode = str(msg.get("iconMode") or "").strip()
+        custom_icon = str(msg.get("customIcon") or "").strip()
+        icon = str(msg.get("icon") or "").strip()
         for t in cfg.get("tabs", []):
             if t.get("id") == tab_id:
                 if title:
@@ -172,6 +181,11 @@ def handle_ui_ipc(msg: dict) -> dict:
                 if profile:
                     t["profile"] = profile
                     t["profileId"] = profile
+                if icon_mode in ("site", "builtin", "custom"):
+                    t["iconMode"] = icon_mode
+                t["customIcon"] = custom_icon
+                if icon:
+                    t["icon"] = icon
                 break
         save_config(cfg)
     elif msg_type == "DELETE_TAB":

@@ -24,7 +24,7 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         with open(tauri_conf, "r", encoding="utf-8") as f:
             cfg = json.load(f)
 
-        self.assertEqual(cfg.get("version"), "1.16.0")
+        self.assertEqual(cfg.get("version"), "1.17.0")
         bundle = cfg.get("bundle", {})
         self.assertIn("icons/icon.ico", bundle.get("icon", []))
         win_cfg = bundle.get("windows", {})
@@ -114,11 +114,15 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
                     "id": tab_id,
                     "title": "Frissített Gmail",
                     "url": "https://mail.google.com/mail/u/1",
-                    "profile": "personal"
+                    "profile": "personal",
+                    "iconMode": "custom",
+                    "customIcon": "data:image/png;base64,TESTICON"
                 })
                 self.assertEqual(st3["tabs"][0]["title"], "Frissített Gmail")
                 self.assertEqual(st3["tabs"][0]["url"], "https://mail.google.com/mail/u/1")
                 self.assertEqual(st3["tabs"][0]["profile"], "personal")
+                self.assertEqual(st3["tabs"][0]["iconMode"], "custom")
+                self.assertEqual(st3["tabs"][0]["customIcon"], "data:image/png;base64,TESTICON")
 
 
 if __name__ == "__main__":

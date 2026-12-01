@@ -16,7 +16,7 @@ use tauri::{
     Window, WindowEvent,
 };
 
-const APP_VERSION: &str = "1.16";
+const APP_VERSION: &str = "1.17";
 const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
 const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -67,6 +67,10 @@ struct TabItem {
     url: String,
     #[serde(default)]
     icon: String,
+    #[serde(default = "default_icon_mode")]
+    icon_mode: String,
+    #[serde(default)]
+    custom_icon: String,
     #[serde(default = "default_profile")]
     profile: String,
     #[serde(default = "default_profile")]
@@ -87,6 +91,10 @@ struct TabItem {
 
 fn default_profile() -> String {
     "default".to_string()
+}
+
+fn default_icon_mode() -> String {
+    "site".to_string()
 }
 
 fn default_zoom() -> f64 {
@@ -123,6 +131,8 @@ impl Default for AppConfig {
                 name: "Gmail".into(),
                 url: "https://mail.google.com".into(),
                 icon: "gmail".into(),
+                icon_mode: "site".into(),
+                custom_icon: String::new(),
                 profile: "personal".into(),
                 profile_id: "personal".into(),
                 notifications_enabled: true,
@@ -138,6 +148,8 @@ impl Default for AppConfig {
                 name: "Slack".into(),
                 url: "https://app.slack.com/client".into(),
                 icon: "slack".into(),
+                icon_mode: "site".into(),
+                custom_icon: String::new(),
                 profile: "work".into(),
                 profile_id: "work".into(),
                 notifications_enabled: true,
@@ -153,6 +165,8 @@ impl Default for AppConfig {
                 name: "WhatsApp Web".into(),
                 url: "https://web.whatsapp.com".into(),
                 icon: "whatsapp".into(),
+                icon_mode: "site".into(),
+                custom_icon: String::new(),
                 profile: "personal".into(),
                 profile_id: "personal".into(),
                 notifications_enabled: true,
@@ -168,6 +182,8 @@ impl Default for AppConfig {
                 name: "Telegram".into(),
                 url: "https://web.telegram.org".into(),
                 icon: "telegram".into(),
+                icon_mode: "site".into(),
+                custom_icon: String::new(),
                 profile: "personal".into(),
                 profile_id: "personal".into(),
                 notifications_enabled: true,
@@ -183,6 +199,8 @@ impl Default for AppConfig {
                 name: "Google Naptár".into(),
                 url: "https://calendar.google.com".into(),
                 icon: "calendar".into(),
+                icon_mode: "site".into(),
+                custom_icon: String::new(),
                 profile: "work".into(),
                 profile_id: "work".into(),
                 notifications_enabled: true,
@@ -198,6 +216,8 @@ impl Default for AppConfig {
                 name: "Notion Docs".into(),
                 url: "https://www.notion.so".into(),
                 icon: "notion".into(),
+                icon_mode: "site".into(),
+                custom_icon: String::new(),
                 profile: "work".into(),
                 profile_id: "work".into(),
                 notifications_enabled: true,
@@ -280,6 +300,13 @@ fn load_or_init_config(config_path: &PathBuf) -> AppConfig {
                 }
                 if t.zoom_level < 0.25 || t.zoom_level > 5.0 || t.zoom_level.is_nan() {
                     t.zoom_level = 1.0;
+                }
+                if !matches!(t.icon_mode.as_str(), "site" | "builtin" | "custom") {
+                    t.icon_mode = if !t.custom_icon.is_empty() {
+                        "custom".to_string()
+                    } else {
+                        "site".to_string()
+                    };
                 }
             }
             return cfg;
@@ -612,6 +639,33 @@ fn resolve_service_icon(title: &str, url: &str, existing: &str) -> String {
     } else {
         existing.to_string()
     }
+}
+
+fn resolve_tab_icon_fields(payload: &Value, title: &str, url: &str) -> (String, String, String) {
+    let explicit_icon = payload.get("icon").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let raw_mode = payload.get("iconMode").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let custom_icon = payload
+        .get("customIcon")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let icon_mode = match raw_mode {
+        "site" | "builtin" | "custom" => raw_mode.to_string(),
+        _ => {
+            if !custom_icon.is_empty() {
+                "custom".to_string()
+            } else {
+                "site".to_string()
+            }
+        }
+    };
+    let icon = if icon_mode == "builtin" && !explicit_icon.is_empty() {
+        explicit_icon.to_string()
+    } else {
+        resolve_service_icon(title, url, explicit_icon)
+    };
+    (icon_mode, icon, custom_icon)
 }
 
 fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
@@ -1055,8 +1109,7 @@ async fn ui_ipc(app: AppHandle, payload: Value) -> Result<(), String> {
                 .unwrap_or("https://example.com")
                 .trim()
                 .to_string();
-            let explicit_icon = payload.get("icon").and_then(|v| v.as_str()).unwrap_or("");
-            let icon = resolve_service_icon(&title, &url, explicit_icon);
+            let (icon_mode, icon, custom_icon) = resolve_tab_icon_fields(&payload, &title, &url);
             let uid = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
             let new_id = format!("tab-win-{}", uid);
             let new_tab = TabItem {
@@ -1065,6 +1118,8 @@ async fn ui_ipc(app: AppHandle, payload: Value) -> Result<(), String> {
                 name: title,
                 url: url.clone(),
                 icon,
+                icon_mode,
+                custom_icon,
                 profile: profile.clone(),
                 profile_id: profile,
                 notifications_enabled: true,
@@ -1122,16 +1177,19 @@ async fn ui_ipc(app: AppHandle, payload: Value) -> Result<(), String> {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| old_url.clone());
-                    let explicit_icon = payload.get("icon").and_then(|v| v.as_str()).unwrap_or("");
-                    let icon = resolve_service_icon(&title, &url, explicit_icon);
+                    let (icon_mode, icon, custom_icon) = resolve_tab_icon_fields(&payload, &title, &url);
                     t.title = title.clone();
                     t.name = title;
                     t.url = url.clone();
                     t.profile = profile.clone();
                     t.profile_id = profile.clone();
                     t.icon = icon;
-                    t.favicon = String::new();
-                    t.favicon_url = format!("{}/favicon.ico", url.trim_end_matches('/'));
+                    t.icon_mode = icon_mode;
+                    t.custom_icon = custom_icon;
+                    if url != old_url {
+                        t.favicon = String::new();
+                        t.favicon_url = format!("{}/favicon.ico", url.trim_end_matches('/'));
+                    }
                     recreate_webview = url != old_url || profile != old_profile;
                 }
             }

@@ -104,7 +104,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.16"
+APP_VERSION = "1.17"
 INSTANCE_SOCKET_NAME = "tabbedclient.sock"
 
 
@@ -298,6 +298,26 @@ def resolve_service_icon(title: str, url: str, explicit_icon: str = "") -> str:
     if explicit_icon and explicit_icon != "globe":
         return explicit_icon
     return "globe"
+
+
+def _normalize_tab_icon_settings(title: str, url: str, tab_dict: dict):
+    """Egységesen normalizálja a fül ikon-beállításait (site / builtin / custom) és favicon-mezőit."""
+    raw_mode = str(tab_dict.get("iconMode") or "").strip()
+    custom_icon = str(tab_dict.get("customIcon") or "").strip()
+    if raw_mode not in ("site", "builtin", "custom"):
+        icon_mode = "custom" if custom_icon else "site"
+    else:
+        icon_mode = raw_mode
+    explicit_icon = str(tab_dict.get("icon") or "").strip()
+    if icon_mode == "builtin" and explicit_icon:
+        icon_resolved = explicit_icon
+    else:
+        icon_resolved = resolve_service_icon(title, url, explicit_icon)
+    fav_url = str(tab_dict.get("faviconUrl") or "").strip()
+    if not fav_url or "unreadcountfavicon" in fav_url:
+        fav_url = _default_favicon_url(url)
+    fav_data = str(tab_dict.get("favicon") or "").strip()
+    return icon_mode, icon_resolved, custom_icon, fav_data, fav_url
 
 
 def extract_unread_count(title: str, url: str = "") -> int:
@@ -591,11 +611,9 @@ def load_config():
         except (ValueError, TypeError):
             zoom_lvl = 1.0
 
-        icon_resolved = resolve_service_icon(title, url, t.get("icon", ""))
-        fav_clean = "" if icon_resolved != "globe" else (t.get("favicon") or "")
-        fav_url_clean = _default_favicon_url(url) if icon_resolved != "globe" else (t.get("faviconUrl") or _default_favicon_url(url))
+        icon_mode, icon_resolved, custom_icon, fav_clean, fav_url_clean = _normalize_tab_icon_settings(title, url, t)
         unread_cnt = int(t.get("unreadCount", 0))
-        if icon_resolved == "calendar":
+        if resolve_service_icon(title, url) == "calendar":
             unread_cnt = 0
 
         normalized.append({
@@ -604,6 +622,8 @@ def load_config():
             "name": title,
             "url": url,
             "icon": icon_resolved,
+            "iconMode": icon_mode,
+            "customIcon": custom_icon,
             "profile": profile,
             "profileId": profile,
             "notificationsEnabled": bool(t.get("notificationsEnabled", True)),
@@ -1244,19 +1264,13 @@ class TabbedClientWindow(Gtk.Window):
         changed = False
         for t in self.config.get("tabs", []):
             if t.get("id") == tab_id:
-                # Ismert szolgáltatásnál (Gmail, Naptár, Messenger stb.) soha ne tároljunk el
-                # dinamikus, dátumos vagy rárajzolt unreadCountos weboldal-favicont
                 svc_icon = resolve_service_icon(t.get("title", ""), t.get("url", ""), t.get("icon", ""))
-                if svc_icon != "globe":
-                    if t.get("icon") != svc_icon:
-                        t["icon"] = svc_icon
-                        changed = True
-                    if t.get("favicon") or (t.get("faviconUrl") and "unreadcountfavicon" in t.get("faviconUrl")):
-                        t["favicon"] = ""
-                        t["faviconUrl"] = _default_favicon_url(t.get("url", ""))
-                        changed = True
+                if favicon_url and "unreadcountfavicon" in favicon_url:
+                    favicon_url = None
+                # Gmail/Calendar dinamikus számozott/dátumos favicon cseréjének kiszűrése,
+                # az oldal statikus ikonja viszont minden fülön eltárolható és megjeleníthető marad
+                if svc_icon in ("gmail", "calendar") and t.get("favicon") and favicon_data:
                     break
-
                 if favicon_data and t.get("favicon") != favicon_data:
                     t["favicon"] = favicon_data
                     changed = True
@@ -2828,10 +2842,8 @@ class TabbedClientWindow(Gtk.Window):
             if zoom_lvl < 0.25 or zoom_lvl > 5.0:
                 zoom_lvl = 1.0
 
-            icon_resolved = resolve_service_icon(title, url, t.get("icon", ""))
-            fav_clean = "" if icon_resolved != "globe" else (t.get("favicon") or "")
-            fav_url_clean = _default_favicon_url(url) if icon_resolved != "globe" else (t.get("faviconUrl") or _default_favicon_url(url))
-            if icon_resolved == "calendar":
+            icon_mode, icon_resolved, custom_icon, fav_clean, fav_url_clean = _normalize_tab_icon_settings(title, url, t)
+            if resolve_service_icon(title, url) == "calendar":
                 unread_count = 0
 
             normalized_tabs.append({
@@ -2840,6 +2852,8 @@ class TabbedClientWindow(Gtk.Window):
                 "name": title,
                 "url": url,
                 "icon": icon_resolved,
+                "iconMode": icon_mode,
+                "customIcon": custom_icon,
                 "profile": profile,
                 "profileId": profile,
                 "notificationsEnabled": notifications_enabled,
@@ -3036,13 +3050,15 @@ class TabbedClientWindow(Gtk.Window):
             title = (tab_obj.get("title") or tab_obj.get("name") or "Új szolgáltatás").strip()
             profile = tab_obj.get("profile") or tab_obj.get("profileId") or "work"
             url = (tab_obj.get("url") or "https://example.com").strip()
-            icon = resolve_service_icon(title, url, tab_obj.get("icon", ""))
+            icon_mode, icon, custom_icon, _, _ = _normalize_tab_icon_settings(title, url, tab_obj)
             new_tab = {
                 "id": f"tab-{uuid.uuid4().hex[:8]}",
                 "title": title,
                 "name": title,
                 "url": url,
                 "icon": icon,
+                "iconMode": icon_mode,
+                "customIcon": custom_icon,
                 "profile": profile,
                 "profileId": profile,
                 "notificationsEnabled": True,
@@ -3067,15 +3083,18 @@ class TabbedClientWindow(Gtk.Window):
                 title = (tab_obj.get("title") or tab_obj.get("name") or target_tab.get("title") or "Szolgáltatás").strip()
                 profile = (tab_obj.get("profile") or tab_obj.get("profileId") or old_profile).strip()
                 url = (tab_obj.get("url") or old_url).strip()
-                icon = resolve_service_icon(title, url, tab_obj.get("icon", ""))
+                icon_mode, icon, custom_icon, _, _ = _normalize_tab_icon_settings(title, url, tab_obj)
                 target_tab["title"] = title
                 target_tab["name"] = title
                 target_tab["url"] = url
                 target_tab["profile"] = profile
                 target_tab["profileId"] = profile
                 target_tab["icon"] = icon
-                target_tab["favicon"] = ""
-                target_tab["faviconUrl"] = _default_favicon_url(url)
+                target_tab["iconMode"] = icon_mode
+                target_tab["customIcon"] = custom_icon
+                if url != old_url:
+                    target_tab["favicon"] = ""
+                    target_tab["faviconUrl"] = _default_favicon_url(url)
                 if (url != old_url or profile != old_profile) and tab_id in self.webviews:
                     self.tab_webviews.pop(tab_id, None)
                     widget = self.webviews.pop(tab_id)

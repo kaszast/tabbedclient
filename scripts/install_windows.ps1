@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 $SourceDir = Split-Path -Parent $PSScriptRoot
 $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\TabbedClient"
 $UserDataDir = Join-Path $env:LOCALAPPDATA "TabbedClient"
-$Version = "1.16"
+$Version = "1.17"
 
 $PkgJson = Join-Path $SourceDir "package.json"
 if (Test-Path $PkgJson) {

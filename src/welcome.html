@@ -464,6 +464,94 @@
     .hidden {
       display: none !important;
     }
+    .icon-config-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .icon-preview-box {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background-color: var(--bg-main);
+      color: var(--text-main);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+    .icon-preview-box svg {
+      width: 22px;
+      height: 22px;
+    }
+    .icon-preview-box img {
+      width: 26px;
+      height: 26px;
+      object-fit: contain;
+      border-radius: 4px;
+    }
+    .builtin-icons-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(42px, 1fr));
+      gap: 8px;
+      margin-bottom: 16px;
+      padding: 10px;
+      border-radius: 8px;
+      background-color: var(--bg-main);
+      border: 1px solid var(--border);
+    }
+    .builtin-icon-btn {
+      height: 40px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background-color: var(--bg-surface);
+      color: var(--text-main);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all 0.15s;
+    }
+    .builtin-icon-btn:hover {
+      border-color: var(--accent);
+    }
+    .builtin-icon-btn.active {
+      border-color: var(--accent);
+      background-color: var(--bg-active);
+      color: var(--text-active);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+    .builtin-icon-btn svg {
+      width: 20px;
+      height: 20px;
+    }
+    .service-icon-thumb {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background-color: var(--bg-surface);
+      color: var(--text-main);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      overflow: hidden;
+    }
+    .service-icon-thumb svg {
+      width: 16px;
+      height: 16px;
+    }
+    .service-icon-thumb img {
+      width: 18px;
+      height: 18px;
+      object-fit: contain;
+      border-radius: 3px;
+    }
     .feedback-banner {
       margin-bottom: 14px;
       padding: 10px 14px;
@@ -490,7 +578,7 @@
     <div class="card-header">
       <div style="display:flex; align-items:center; gap:10px;">
         <h1>TabbedClient — Kezdőlap</h1>
-        <span id="dashboard-version-badge" class="app-version-tag" style="font-size:11px; font-weight:700; color:var(--accent); background:var(--bg-main); padding:3px 9px; border-radius:12px; border:1px solid var(--border); letter-spacing:0.3px;">v1.16</span>
+        <span id="dashboard-version-badge" class="app-version-tag" style="font-size:11px; font-weight:700; color:var(--accent); background:var(--bg-main); padding:3px 9px; border-radius:12px; border:1px solid var(--border); letter-spacing:0.3px;">v1.17</span>
       </div>
       <span id="dashboard-theme-badge" style="font-size:12px; color:var(--text-muted);">Téma: Slate</span>
     </div>
@@ -604,6 +692,31 @@
     <div id="custom-profile-wrap" class="hidden" style="margin-bottom: 16px;">
       <label class="field-label" for="custom-profile-input">Egyedi profil azonosító (pl. masodlagos-ugyfel vagy ceg2)</label>
       <input type="text" id="custom-profile-input" placeholder="egyedi-profil-azonosito">
+    </div>
+
+    <label class="field-label">Fülön megjelenő ikon</label>
+    <div class="icon-config-row">
+      <div class="icon-preview-box" id="tab-icon-preview" title="Fül ikon előnézete"></div>
+      <div class="profile-selector" id="icon-mode-selector" role="radiogroup" aria-label="Ikon forrása" style="margin-bottom:0;">
+        <button type="button" class="profile-pill active" data-icon-mode="site" onclick="selectIconMode('site')">
+          <span>Oldal ikonja (Alapértelmezett)</span>
+        </button>
+        <button type="button" class="profile-pill" data-icon-mode="builtin" onclick="selectIconMode('builtin')">
+          <span>Beépített ikonok</span>
+        </button>
+        <button type="button" class="profile-pill" data-icon-mode="custom" onclick="selectIconMode('custom')">
+          <span>Saját kép / URL</span>
+        </button>
+      </div>
+    </div>
+    <div id="builtin-icons-wrap" class="builtin-icons-grid hidden"></div>
+    <div id="custom-icon-wrap" class="hidden" style="margin-bottom: 16px;">
+      <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
+        <button type="button" class="btn-secondary" id="btn-upload-icon">Képfájl tallózása (PNG, SVG, JPG, ICO)...</button>
+        <input type="file" id="custom-icon-file" accept="image/png,image/jpeg,image/webp,image/svg+xml,image/x-icon,.ico,.png,.svg,.jpg,.jpeg,.webp" class="hidden">
+      </div>
+      <label class="field-label" for="custom-icon-url-input">Vagy egyéni kép URL / Data URI</label>
+      <input type="text" id="custom-icon-url-input" placeholder="https://... vagy feltöltött kép">
     </div>
 
     <div class="actions-row">
@@ -769,9 +882,148 @@
     }
 
     let editingTabId = null;
+    let selectedIconMode = 'site';
+    let selectedBuiltinIcon = 'globe';
+    let selectedCustomIcon = '';
+    let editingTabFavicon = '';
+
+    const WELCOME_ICONS = Object.assign({
+      globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1 4-10z"></path></svg>',
+      mail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path><polyline points="22,6 12,13 2,6"></polyline></svg>',
+      gmail: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M24 5.457v13.909c0 .904-.732 1.636-1.636 1.636h-3.819V11.73L12 16.64l-6.545-4.91v9.273H1.636A1.636 1.636 0 0 1 0 19.366V5.457c0-2.023 2.309-3.178 3.927-1.964L12 9.5l8.073-6.007c1.618-1.214 3.927-.059 3.927 1.964z"/></svg>',
+      calendar: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>',
+      folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>',
+      briefcase: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path></svg>',
+      code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"></polyline><polyline points="8 6 2 12 8 18"></polyline></svg>',
+      star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>'
+    }, (window.TabbedConfig && window.TabbedConfig.ICONS) ? window.TabbedConfig.ICONS : {});
+
+    const SELECTABLE_ICON_KEYS = [
+      'gmail', 'mail', 'messenger', 'whatsapp', 'telegram', 'slack',
+      'teams', 'discord', 'calendar', 'notion', 'trello',
+      'folder', 'briefcase', 'code', 'star', 'globe'
+    ];
+
+    function detectWelcomeIconKey(title, url, explicitIcon) {
+      if (explicitIcon && explicitIcon !== 'globe' && WELCOME_ICONS[explicitIcon]) return explicitIcon;
+      const combined = `${title || ''} ${url || ''}`.toLowerCase();
+      if (combined.includes('gmail') || combined.includes('mail.google')) return 'gmail';
+      if (combined.includes('calendar') || combined.includes('naptár') || combined.includes('naptar')) return 'calendar';
+      if (combined.includes('messenger') || combined.includes('m.me')) return 'messenger';
+      if (combined.includes('slack')) return 'slack';
+      if (combined.includes('teams')) return 'teams';
+      if (combined.includes('telegram') || combined.includes('t.me')) return 'telegram';
+      if (combined.includes('discord')) return 'discord';
+      if (combined.includes('whatsapp')) return 'whatsapp';
+      if (combined.includes('notion')) return 'notion';
+      if (combined.includes('trello')) return 'trello';
+      if (combined.includes('mail') || combined.includes('posta') || combined.includes('outlook') || combined.includes('proton')) return 'mail';
+      return (explicitIcon && WELCOME_ICONS[explicitIcon]) ? explicitIcon : 'globe';
+    }
+
+    function getFaviconUrlFromRaw(rawUrl) {
+      const val = String(rawUrl || '').trim();
+      if (!val) return '';
+      const norm = (val.startsWith('http://') || val.startsWith('https://')) ? val : ('https://' + val);
+      const m = norm.match(/^(https?:\/\/[^/]+)/i);
+      return m ? (m[1] + '/favicon.ico') : '';
+    }
+
+    function renderIconElement(container, tabLike) {
+      if (!container) return;
+      const title = (tabLike && (tabLike.title || tabLike.name)) || '';
+      const url = (tabLike && tabLike.url) || '';
+      const mode = (tabLike && tabLike.iconMode) || ((tabLike && tabLike.customIcon) ? 'custom' : 'site');
+      const fallbackKey = detectWelcomeIconKey(title, url, tabLike && tabLike.icon);
+      const fallbackSvg = WELCOME_ICONS[fallbackKey] || WELCOME_ICONS.globe;
+
+      if (mode === 'custom' && tabLike && tabLike.customIcon) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.src = tabLike.customIcon;
+        img.onerror = () => { container.innerHTML = fallbackSvg; };
+        container.innerHTML = '';
+        container.appendChild(img);
+        return;
+      }
+      if (mode === 'builtin') {
+        const key = (tabLike && tabLike.icon && WELCOME_ICONS[tabLike.icon]) ? tabLike.icon : fallbackKey;
+        container.innerHTML = WELCOME_ICONS[key] || fallbackSvg;
+        return;
+      }
+      const favSrc = (tabLike && (tabLike.favicon || tabLike.faviconUrl)) || getFaviconUrlFromRaw(url);
+      if (favSrc) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.src = favSrc;
+        img.onerror = () => { container.innerHTML = fallbackSvg; };
+        container.innerHTML = '';
+        container.appendChild(img);
+      } else {
+        container.innerHTML = fallbackSvg;
+      }
+    }
+
+    function renderBuiltinIconGrid() {
+      const grid = document.getElementById('builtin-icons-wrap');
+      if (!grid) return;
+      grid.innerHTML = '';
+      SELECTABLE_ICON_KEYS.forEach(key => {
+        if (!WELCOME_ICONS[key]) return;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'builtin-icon-btn' + (selectedBuiltinIcon === key ? ' active' : '');
+        btn.title = key;
+        btn.dataset.iconKey = key;
+        btn.innerHTML = WELCOME_ICONS[key];
+        btn.onclick = () => selectBuiltinIcon(key);
+        grid.appendChild(btn);
+      });
+    }
+
+    function updateIconPreview() {
+      const previewEl = document.getElementById('tab-icon-preview');
+      if (!previewEl) return;
+      const titleInput = document.getElementById('custom-title');
+      const urlInput = document.getElementById('custom-url');
+      renderIconElement(previewEl, {
+        title: titleInput ? titleInput.value.trim() : '',
+        url: urlInput ? urlInput.value.trim() : '',
+        iconMode: selectedIconMode,
+        icon: selectedBuiltinIcon,
+        customIcon: selectedCustomIcon,
+        favicon: editingTabFavicon
+      });
+    }
+
+    function selectBuiltinIcon(key) {
+      selectedBuiltinIcon = key || 'globe';
+      document.querySelectorAll('#builtin-icons-wrap .builtin-icon-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.iconKey === selectedBuiltinIcon);
+      });
+      updateIconPreview();
+    }
+
+    function selectIconMode(mode) {
+      selectedIconMode = ['site', 'builtin', 'custom'].includes(mode) ? mode : 'site';
+      document.querySelectorAll('#icon-mode-selector .profile-pill').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.iconMode === selectedIconMode);
+      });
+      const builtinWrap = document.getElementById('builtin-icons-wrap');
+      const customWrap = document.getElementById('custom-icon-wrap');
+      if (builtinWrap) builtinWrap.classList.toggle('hidden', selectedIconMode !== 'builtin');
+      if (customWrap) customWrap.classList.toggle('hidden', selectedIconMode !== 'custom');
+      if (selectedIconMode === 'builtin') {
+        renderBuiltinIconGrid();
+      }
+      updateIconPreview();
+    }
 
     function openAddServiceView() {
       editingTabId = null;
+      editingTabFavicon = '';
+      selectedCustomIcon = '';
+      selectedBuiltinIcon = 'globe';
       const titleEl = document.getElementById('add-view-title');
       if (titleEl) titleEl.textContent = 'Új szolgáltatás felvétele';
       const btnEl = document.getElementById('btn-submit-add');
@@ -780,7 +1032,10 @@
       document.getElementById('custom-url').value = '';
       const customInp = document.getElementById('custom-profile-input');
       if (customInp) customInp.value = '';
+      const iconUrlInp = document.getElementById('custom-icon-url-input');
+      if (iconUrlInp) iconUrlInp.value = '';
       selectProfile('work');
+      selectIconMode('site');
       document.querySelectorAll('.preset-btn').forEach(b => {
         b.style.borderColor = '';
         b.style.boxShadow = '';
@@ -792,14 +1047,20 @@
     function openEditServiceView(tab) {
       if (!tab || !tab.id) return;
       editingTabId = tab.id;
+      editingTabFavicon = tab.favicon || tab.faviconUrl || '';
       const tabTitle = tab.title || tab.name || '';
       const tabProfile = tab.profile || tab.profileId || 'default';
+      const tabIconMode = tab.iconMode || (tab.customIcon ? 'custom' : 'site');
+      selectedBuiltinIcon = detectWelcomeIconKey(tabTitle, tab.url, tab.icon);
+      selectedCustomIcon = tab.customIcon || '';
       const titleEl = document.getElementById('add-view-title');
       if (titleEl) titleEl.textContent = 'Szolgáltatás szerkesztése';
       const btnEl = document.getElementById('btn-submit-add');
       if (btnEl) btnEl.textContent = 'Változtatások mentése';
       document.getElementById('custom-title').value = tabTitle;
       document.getElementById('custom-url').value = tab.url || '';
+      const iconUrlInp = document.getElementById('custom-icon-url-input');
+      if (iconUrlInp) iconUrlInp.value = selectedCustomIcon;
       document.querySelectorAll('.preset-btn').forEach(b => {
         b.style.borderColor = '';
         b.style.boxShadow = '';
@@ -812,7 +1073,8 @@
         selectProfile('custom');
         if (customInp) customInp.value = tabProfile;
       }
-      showFeedback(`„${tabTitle || tab.url}” szerkesztése. Módosítsd a nevet, webcímet vagy munkamenet profilt, majd kattints a „Változtatások mentése” gombra.`);
+      selectIconMode(tabIconMode);
+      showFeedback(`„${tabTitle || tab.url}” szerkesztése. Módosítsd a nevet, webcímet, profilt vagy a fül ikonját, majd kattints a „Változtatások mentése” gombra.`);
       window.showView('add-tab');
     }
 
@@ -820,6 +1082,8 @@
       document.getElementById('custom-title').value = title;
       document.getElementById('custom-url').value = url;
       selectProfile(profile);
+      selectedBuiltinIcon = detectWelcomeIconKey(title, url, '');
+      updateIconPreview();
       document.querySelectorAll('.preset-btn').forEach(b => {
         b.style.borderColor = '';
         b.style.boxShadow = '';
@@ -832,14 +1096,18 @@
       showFeedback(`„${title}” sablon kiválasztva. Kattints a „${actionHint}” gombra a folytatáshoz, vagy a „✕ Mégse / Elvetés” gombra a megszakításhoz.`);
     }
 
-    function addService(title, url, profile) {
+    function addService(title, url, profile, iconCfg) {
+      const cfgObj = iconCfg || {};
       sendMsg({
         type: 'ADD_TAB',
         title: title,
         name: title,
         url: url,
         profile: profile,
-        profileId: profile
+        profileId: profile,
+        icon: cfgObj.icon || '',
+        iconMode: cfgObj.iconMode || 'site',
+        customIcon: cfgObj.customIcon || ''
       });
     }
 
@@ -877,6 +1145,11 @@
           : 'default';
         if (!profile) profile = 'default';
       }
+      const iconPayload = {
+        iconMode: selectedIconMode,
+        icon: selectedIconMode === 'builtin' ? selectedBuiltinIcon : '',
+        customIcon: selectedIconMode === 'custom' ? selectedCustomIcon : ''
+      };
       if (editingTabId) {
         const targetId = editingTabId;
         editingTabId = null;
@@ -888,18 +1161,28 @@
           name: title || url,
           url: url,
           profile: profile,
-          profileId: profile
+          profileId: profile,
+          icon: iconPayload.icon,
+          iconMode: iconPayload.iconMode,
+          customIcon: iconPayload.customIcon
         });
       } else {
-        addService(title || url, url, profile);
+        addService(title || url, url, profile, iconPayload);
       }
       titleInput.value = '';
       urlInput.value = '';
+      selectedCustomIcon = '';
+      selectedBuiltinIcon = 'globe';
+      editingTabFavicon = '';
+      selectIconMode('site');
       resetFeedback();
     }
 
     function cancelModal() {
       editingTabId = null;
+      editingTabFavicon = '';
+      selectedCustomIcon = '';
+      selectedBuiltinIcon = 'globe';
       const titleEl = document.getElementById('add-view-title');
       if (titleEl) titleEl.textContent = 'Új szolgáltatás felvétele';
       const btnEl = document.getElementById('btn-submit-add');
@@ -908,7 +1191,10 @@
       document.getElementById('custom-url').value = '';
       const customInp = document.getElementById('custom-profile-input');
       if (customInp) customInp.value = '';
+      const iconUrlInp = document.getElementById('custom-icon-url-input');
+      if (iconUrlInp) iconUrlInp.value = '';
       selectProfile('work');
+      selectIconMode('site');
       document.querySelectorAll('.preset-btn').forEach(b => {
         b.style.borderColor = '';
         b.style.boxShadow = '';
@@ -917,6 +1203,68 @@
       window.showView('dashboard');
       sendMsg({ type: 'CANCEL_MODAL' });
     }
+
+    document.getElementById('btn-upload-icon').addEventListener('click', () => {
+      const inp = document.getElementById('custom-icon-file');
+      if (inp) inp.click();
+    });
+
+    document.getElementById('custom-icon-file').addEventListener('change', (e) => {
+      const file = e.target && e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        if (!result) return;
+        const applyDataUrl = (finalUrl) => {
+          selectedCustomIcon = finalUrl;
+          const urlInp = document.getElementById('custom-icon-url-input');
+          if (urlInp) urlInp.value = finalUrl;
+          selectIconMode('custom');
+        };
+        if (result.startsWith('data:image/svg+xml')) {
+          applyDataUrl(result);
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const canvas = document.createElement('canvas');
+            const size = 96;
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            if (ctx) {
+              const scale = Math.min(size / img.width, size / img.height);
+              const w = img.width * scale;
+              const h = img.height * scale;
+              ctx.clearRect(0, 0, size, size);
+              ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+              applyDataUrl(canvas.toDataURL('image/png'));
+              return;
+            }
+          } catch (_) {}
+          applyDataUrl(result);
+        };
+        img.onerror = () => applyDataUrl(result);
+        img.src = result;
+      };
+      reader.readAsDataURL(file);
+    });
+
+    document.getElementById('custom-icon-url-input').addEventListener('input', (e) => {
+      selectedCustomIcon = String(e.target.value || '').trim();
+      updateIconPreview();
+    });
+
+    document.getElementById('custom-url').addEventListener('input', () => {
+      if (!editingTabId) editingTabFavicon = '';
+      updateIconPreview();
+    });
+
+    document.getElementById('custom-title').addEventListener('input', () => {
+      updateIconPreview();
+    });
 
     document.getElementById('btn-dash-add').addEventListener('click', () => {
       openAddServiceView();
@@ -962,6 +1310,10 @@
         const dot = document.createElement('span');
         dot.className = 'profile-dot ' + (['work', 'personal', 'default'].includes(tabProfile) ? tabProfile : 'default');
 
+        const thumb = document.createElement('span');
+        thumb.className = 'service-icon-thumb';
+        renderIconElement(thumb, tab);
+
         const textWrap = document.createElement('div');
         textWrap.className = 'service-row-text';
         const titleEl = document.createElement('div');
@@ -975,6 +1327,7 @@
         textWrap.appendChild(titleEl);
         textWrap.appendChild(metaEl);
         info.appendChild(dot);
+        info.appendChild(thumb);
         info.appendChild(textWrap);
 
         const actionsWrap = document.createElement('div');

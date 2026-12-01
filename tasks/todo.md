@@ -100,3 +100,7 @@
   - [x] `resources/icons/bento-dashboard.svg` megrajzolása a kért bal oldali ikon alapján, `src-tauri/icons/*` (PNG-k, SVG, ICO, tray) újragenerálása
   - [x] `bento` téma felvétele és alapértelmezetté tétele minden felületen és backendben (`styles.css`, `config.js`, `welcome.html`, `sidebar.html`, `index.html`, `app.js`, `tabbedclient.py`, `tabbedclient_windows.py`, `main.rs`, `config.json.template`)
   - [x] Verziószám 1.16-ra növelve, tesztek (`npm test` 9/9 zöld) és `dist/` csomagok újraépítve
+- [x] Testreszabható fül-ikonok és oldal-ikon alapértelmezés (v1.17):
+  - [x] Induláskor alapértelmezett oldal-favicon megjelenítése fallbackkel (`site` mód minden fülön, `unreadcountfavicon` kiszűrésével)
+  - [x] Ikoncsere UI a felvétel/szerkesztés nézetben (`Oldal ikonja`, `Beépített ikonok`, `Saját kép feltöltése / URL` + élő előnézet) és perzisztencia mindhárom backendben (`sidebar.html`, `welcome.html`, `config.js`, `tabbedclient.py`, `tabbedclient_windows.py`, `main.rs`)
+  - [x] Verziószám 1.17-re növelve, tesztek (`npm test` 9/9 zöld) és `dist/` csomagok újraépítve

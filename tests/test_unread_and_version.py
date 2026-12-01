@@ -10,7 +10,7 @@ import os
 import re
 import unittest
 
-from desktop.tabbedclient import extract_unread_count, resolve_service_icon, DEFAULT_CONFIG
+from desktop.tabbedclient import extract_unread_count, resolve_service_icon, _normalize_tab_icon_settings, DEFAULT_CONFIG
 from scripts.build_packages import get_project_version
 
 
@@ -24,31 +24,31 @@ class TestVersionConsistency(unittest.TestCase):
         pkg_path = os.path.join(project_root, "package.json")
         with open(pkg_path, "r", encoding="utf-8") as f:
             pkg = json.load(f)
-        self.assertEqual(pkg.get("version"), "1.16")
+        self.assertEqual(pkg.get("version"), "1.17")
 
         # 2. build_packages.py
-        self.assertEqual(get_project_version(), "1.16")
+        self.assertEqual(get_project_version(), "1.17")
 
         # 3. desktop/tabbedclient.py DEFAULT_CONFIG
-        self.assertEqual(DEFAULT_CONFIG.get("version"), "1.16")
+        self.assertEqual(DEFAULT_CONFIG.get("version"), "1.17")
 
         # 4. data/config.json.template
         tpl_path = os.path.join(project_root, "data", "config.json.template")
         with open(tpl_path, "r", encoding="utf-8") as f:
             tpl = json.load(f)
-        self.assertEqual(tpl.get("version"), "1.16")
+        self.assertEqual(tpl.get("version"), "1.17")
 
         # 5. src-tauri/tauri.conf.json (Tauri v2 szigorú SemVer: MAJOR.MINOR.PATCH)
         tauri_path = os.path.join(project_root, "src-tauri", "tauri.conf.json")
         with open(tauri_path, "r", encoding="utf-8") as f:
             tauri_cfg = json.load(f)
-        self.assertEqual(tauri_cfg.get("version"), "1.16.0")
+        self.assertEqual(tauri_cfg.get("version"), "1.17.0")
 
         # 6. src/welcome.html badge szöveg
         welcome_path = os.path.join(project_root, "src", "welcome.html")
         with open(welcome_path, "r", encoding="utf-8") as f:
             welcome_content = f.read()
-        self.assertIn('>v1.16</span>', welcome_content)
+        self.assertIn('>v1.17</span>', welcome_content)
 
 
 class TestServiceIconResolution(unittest.TestCase):
@@ -71,6 +71,31 @@ class TestServiceIconResolution(unittest.TestCase):
         # Ismeretlen egyéni weboldal globe marad
         self.assertEqual(resolve_service_icon("Céges Intranet", "https://intranet.example.com"), "globe")
         self.assertEqual(resolve_service_icon("Hírek", "https://index.hu"), "globe")
+
+    def test_tab_icon_mode_normalization(self):
+        # Alapértelmezésben site mód + meglévő oldal favicon megőrzése
+        mode, key, custom, fav, fav_url = _normalize_tab_icon_settings(
+            "Gmail", "https://mail.google.com", {"favicon": "data:image/png;base64,ABC"}
+        )
+        self.assertEqual(mode, "site")
+        self.assertEqual(key, "gmail")
+        self.assertEqual(custom, "")
+        self.assertEqual(fav, "data:image/png;base64,ABC")
+        self.assertEqual(fav_url, "https://mail.google.com/favicon.ico")
+
+        # Builtin módban a kézzel választott ikon megmarad még ismert URL-nél is
+        mode2, key2, _, _, _ = _normalize_tab_icon_settings(
+            "Gmail", "https://mail.google.com", {"iconMode": "builtin", "icon": "star"}
+        )
+        self.assertEqual(mode2, "builtin")
+        self.assertEqual(key2, "star")
+
+        # Custom módban a feltöltött egyéni kép megmarad
+        mode3, _, custom3, _, _ = _normalize_tab_icon_settings(
+            "Gmail", "https://mail.google.com", {"iconMode": "custom", "customIcon": "data:image/png;base64,XYZ"}
+        )
+        self.assertEqual(mode3, "custom")
+        self.assertEqual(custom3, "data:image/png;base64,XYZ")
 
 
 class TestUnreadCountExtraction(unittest.TestCase):
