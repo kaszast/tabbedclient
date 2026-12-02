@@ -24,7 +24,7 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         with open(tauri_conf, "r", encoding="utf-8") as f:
             cfg = json.load(f)
 
-        self.assertEqual(cfg.get("version"), "1.19.0")
+        self.assertEqual(cfg.get("version"), "1.20.0")
         bundle = cfg.get("bundle", {})
         self.assertIn("icons/icon.ico", bundle.get("icon", []))
         win_cfg = bundle.get("windows", {})
@@ -38,12 +38,14 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         self.assertIn('features = ["tray-icon", "unstable"]', cargo)
         self.assertIn("tauri-plugin-single-instance", cargo)
         self.assertIn("tauri-plugin-opener", cargo)
+        self.assertIn("tauri-plugin-notification", cargo)
         self.assertTrue(os.path.isfile(os.path.join(self.project_root, "src-tauri", "build.rs")))
         caps_path = os.path.join(self.project_root, "src-tauri", "capabilities", "default.json")
         self.assertTrue(os.path.isfile(caps_path))
         with open(caps_path, "r", encoding="utf-8") as f:
             caps = json.load(f)
         self.assertIn("opener:default", caps.get("permissions", []))
+        self.assertIn("notification:default", caps.get("permissions", []))
 
         main_rs = os.path.join(self.project_root, "src-tauri", "src", "main.rs")
         with open(main_rs, "r", encoding="utf-8") as f:
@@ -54,6 +56,7 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         self.assertIn("NewWindowResponse::Create", rust_src)
         self.assertIn("tauri_plugin_single_instance::init", rust_src)
         self.assertIn("tauri_plugin_opener::open_url", rust_src)
+        self.assertIn("tauri_plugin_notification::init", rust_src)
         self.assertIn("disable_drag_drop_handler", rust_src)
         self.assertIn("zoom_hotkeys_enabled(true)", rust_src)
         self.assertIn("initialization_script_for_all_frames", rust_src)
@@ -63,6 +66,8 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         self.assertIn("DownloadEvent::Requested", rust_src)
         self.assertIn("is_in_app_download_url", rust_src)
         self.assertIn("usercontent.google.com", rust_src)
+        self.assertIn("REVEAL_DOWNLOAD_PATH", rust_src)
+        self.assertIn("OPEN_DOWNLOAD_PATH", rust_src)
         self.assertIn('"EDIT_TAB"', rust_src)
 
     def test_windows_installer_kit_files_and_ci_workflow_exist(self):

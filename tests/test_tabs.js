@@ -64,7 +64,7 @@ function runTabsTests() {
       createElement: () => dummyEl(),
       addEventListener: () => {}
     };
-    const ctx = vm.createContext({ window: win, document: doc, console, setTimeout });
+    const ctx = vm.createContext({ window: win, document: doc, console, setTimeout, clearTimeout });
     scripts.forEach(match => {
       if (match[1]) {
         const extCode = fs.readFileSync(path.join(__dirname, '../src', match[1]), 'utf8');
@@ -81,6 +81,16 @@ function runTabsTests() {
       tabs: [{ id: 'tab-1', title: 'Teszt', url: 'https://www.index.hu', profile: 'personal' }],
       view: 'dashboard'
     });
+    if (fileName === 'sidebar.html') {
+      assert.strictEqual(typeof win.showDownloadNotice, 'function', 'sidebar.html: window.showDownloadNotice függvénynek léteznie kell');
+      win.showDownloadNotice({ status: 'downloading', filename: 'melléklet.zip', path: 'C:\\Downloads\\melléklet.zip' });
+      win.showDownloadNotice({ status: 'done', filename: 'melléklet.zip', path: 'C:\\Downloads\\melléklet.zip' });
+      assert.strictEqual(vm.runInContext('doneRepeatCount', ctx), 1);
+      win.showDownloadNotice({ status: 'done', filename: 'melléklet (1).zip', path: 'C:\\Downloads\\melléklet (1).zip' });
+      assert.strictEqual(vm.runInContext('doneRepeatCount', ctx), 2);
+      ctx.hideDownloadNotice();
+      assert.strictEqual(vm.runInContext('doneRepeatCount', ctx), 0);
+    }
     if (fileName === 'welcome.html') {
       const tab = { id: 'tab-1', title: 'Teszt', url: 'https://www.index.hu', profile: 'personal', iconMode: 'site' };
       win.syncFromBackend({

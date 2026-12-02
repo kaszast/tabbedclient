@@ -15,8 +15,9 @@ use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Url, Webview, WebviewUrl,
     Window, WindowEvent,
 };
+use tauri_plugin_notification::NotificationExt;
 
-const APP_VERSION: &str = "1.19";
+const APP_VERSION: &str = "1.20";
 const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
 const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -686,6 +687,37 @@ fn resolve_tab_icon_fields(payload: &Value, title: &str, url: &str) -> (String, 
     (icon_mode, icon, custom_icon)
 }
 
+fn notify_sidebar_download<R: Runtime>(
+    app: &AppHandle<R>,
+    status: &str,
+    filename: &str,
+    path: &str,
+) {
+    let payload = json!({
+        "status": status,
+        "filename": filename,
+        "path": path,
+    });
+    if let Ok(serialized) = serde_json::to_string(&payload) {
+        let js = format!(
+            "if(window.showDownloadNotice){{window.showDownloadNotice({});}}",
+            serialized
+        );
+        let app_c = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(sb) = app_c.get_webview("sidebar") {
+                let _ = sb.eval(&js);
+            }
+        });
+    }
+}
+
+fn send_os_download_notification<R: Runtime>(app: &AppHandle<R>, title: &str, body: &str) {
+    if let Err(err) = app.notification().builder().title(title).body(body).show() {
+        eprintln!("[TabbedClient] Értesítés küldési hiba: {}", err);
+    }
+}
+
 fn handle_download_event<R: Runtime>(
     app: &AppHandle<R>,
     event: DownloadEvent<'_>,
@@ -713,9 +745,23 @@ fn handle_download_event<R: Runtime>(
             } else if let Some(parent) = destination.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
+            let fname = destination
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    url.path_segments()
+                        .and_then(|mut segs| segs.next_back())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("fajl")
+                        .to_string()
+                });
+            let full_path = destination.to_string_lossy().to_string();
+            notify_sidebar_download(app, "downloading", &fname, &full_path);
             true
         }
-        DownloadEvent::Finished { url: _, path, success } => {
+        DownloadEvent::Finished { url, path, success } => {
             if let Some(lbl) = popup_label_to_close {
                 let app_c = app.clone();
                 let lbl_s = lbl.to_string();
@@ -725,10 +771,35 @@ fn handle_download_event<R: Runtime>(
                     }
                 });
             }
+            let final_path = path.unwrap_or_default();
+            let path_str = final_path.to_string_lossy().to_string();
+            let fname = final_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    url.path_segments()
+                        .and_then(|mut segs| segs.next_back())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("fajl")
+                        .to_string()
+                });
             if success {
-                if let Some(saved_path) = path {
-                    println!("[TabbedClient] Letöltés kész: {:?}", saved_path);
-                }
+                println!("[TabbedClient] Letöltés kész: {:?}", final_path);
+                notify_sidebar_download(app, "done", &fname, &path_str);
+                send_os_download_notification(
+                    app,
+                    "Letöltés kész",
+                    &format!("{} mentve a Letöltések mappába.", fname),
+                );
+            } else {
+                notify_sidebar_download(app, "error", &fname, &path_str);
+                send_os_download_notification(
+                    app,
+                    "Letöltési hiba",
+                    &format!("A letöltés meghiúsult: {}", fname),
+                );
             }
             true
         }
@@ -1344,6 +1415,51 @@ async fn ui_ipc(app: AppHandle, payload: Value) -> Result<(), String> {
                 }
             }
         }
+        "REVEAL_DOWNLOAD_PATH" => {
+            let target = payload
+                .get("path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let app_c = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(p) = target {
+                    if p.exists() {
+                        if tauri_plugin_opener::reveal_item_in_dir(&p).is_ok() {
+                            return;
+                        }
+                        if let Some(parent) = p.parent() {
+                            let _ = tauri_plugin_opener::open_path(parent, None::<&str>);
+                            return;
+                        }
+                    }
+                }
+                if let Ok(dl_dir) = app_c.path().download_dir() {
+                    let _ = tauri_plugin_opener::open_path(dl_dir, None::<&str>);
+                }
+            });
+        }
+        "OPEN_DOWNLOAD_PATH" => {
+            let target = payload
+                .get("path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let app_c = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(p) = target {
+                    if p.exists() {
+                        let _ = tauri_plugin_opener::open_path(p, None::<&str>);
+                        return;
+                    }
+                }
+                if let Ok(dl_dir) = app_c.path().download_dir() {
+                    let _ = tauri_plugin_opener::open_path(dl_dir, None::<&str>);
+                }
+            });
+        }
         _ => {}
     }
 
@@ -1360,6 +1476,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![ui_ipc])
         .on_menu_event(|app_h, event| {

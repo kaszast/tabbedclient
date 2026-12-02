@@ -111,3 +111,7 @@
   - [x] `main.rs`: `on_download` (`DownloadEvent::Requested`/`Finished`) kezelő bekötése gyermek WebView-kra és popupokra (`Downloads` útvonal + popup bezárás)
   - [x] `main.rs`: `is_in_app_download_url` és `interceptLink` védelem (`view=att`, `disp=safe`, `mail-attachment.googleusercontent.com`, `usercontent.google.com`), hogy sem bal klikk, sem `Ctrl+bal` ne dobja ki munkamenet-süti nélküli külső böngészőbe vagy hibás popupba a mellékletet
   - [x] Verziószám 1.19-re növelve, tesztek (`npm test` 9/9 zöld) és `dist/` csomagok újraépítve
+- [x] Látható letöltési visszajelzés és Windows értesítés hozzáadása (v1.20):
+  - [x] `sidebar.html`: kompakt `#download-notice` sáv (folyamatban/kész/hiba állapot, ismétlés-számláló, `Mappa` és `Megnyitás` gombok, összecsukott badge)
+  - [x] `main.rs` + `Cargo.toml` + `capabilities/default.json`: `tauri-plugin-notification` bekötése, letöltési értesítés indításkor és befejezéskor, `REVEAL_DOWNLOAD_PATH` / `OPEN_DOWNLOAD_PATH` műveletek
+  - [x] `tabbedclient.py`: egységes oldalsávos letöltés-visszajelzés és `xdg-open` műveletek, tesztek kibővítve és verzió 1.20-ra léptetve

@@ -122,6 +122,133 @@
       border-radius: 4px;
       display: block;
     }
+    .download-notice {
+      display: none;
+      margin: 6px 8px 8px;
+      padding: 8px 9px;
+      border-radius: var(--radius);
+      background: var(--bg-sidebar-hover);
+      border: 1px solid var(--border-color);
+      color: var(--text-main);
+      font-size: 11px;
+      flex-direction: column;
+      gap: 6px;
+      box-sizing: border-box;
+    }
+    .download-notice.visible {
+      display: flex;
+    }
+    .download-notice.is-done {
+      border-color: var(--accent);
+    }
+    .download-notice.is-error {
+      border-color: var(--badge-bg);
+    }
+    .download-notice-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .download-notice-icon {
+      flex-shrink: 0;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: var(--accent);
+      color: var(--accent-text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .download-notice.is-error .download-notice-icon {
+      background: var(--badge-bg);
+      color: var(--badge-text);
+    }
+    .download-notice-text {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .download-notice-title {
+      font-weight: 600;
+      font-size: 11px;
+      color: var(--text-main);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .download-notice-file {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .download-notice-count {
+      display: none;
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 5px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: var(--accent-text);
+      flex-shrink: 0;
+    }
+    .download-notice-count.visible {
+      display: inline-block;
+    }
+    .download-notice-close {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 14px;
+      line-height: 1;
+      padding: 0 2px;
+      flex-shrink: 0;
+    }
+    .download-notice-close:hover {
+      color: var(--text-main);
+    }
+    .download-notice-actions {
+      display: flex;
+      gap: 4px;
+    }
+    .download-notice-btn {
+      flex: 1;
+      border: 1px solid var(--border-color);
+      background: var(--bg-sidebar);
+      color: var(--text-main);
+      border-radius: 4px;
+      padding: 3px 6px;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+    }
+    .download-notice-btn:hover {
+      background: var(--accent);
+      color: var(--accent-text);
+      border-color: var(--accent);
+    }
+    .sidebar.collapsed .download-notice {
+      margin: 4px;
+      padding: 6px 4px;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .sidebar.collapsed .download-notice-text,
+    .sidebar.collapsed .download-notice-count,
+    .sidebar.collapsed .download-notice-close,
+    .sidebar.collapsed .download-notice-actions {
+      display: none !important;
+    }
   </style>
 </head>
 <body class="theme-bento desktop-sidebar-view">
@@ -168,6 +295,23 @@
         <svg width="14" height="14" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
         <span class="add-tab-text">+ Új szolgáltatás</span>
       </button>
+    </div>
+
+    <!-- Letöltés visszajelzés sáv -->
+    <div id="download-notice" class="download-notice" role="status" aria-live="polite">
+      <div class="download-notice-head">
+        <span id="download-notice-icon" class="download-notice-icon">⬇</span>
+        <div class="download-notice-text">
+          <div id="download-notice-title" class="download-notice-title">Letöltés</div>
+          <div id="download-notice-file" class="download-notice-file"></div>
+        </div>
+        <span id="download-notice-count" class="download-notice-count"></span>
+        <button id="btn-download-dismiss" class="download-notice-close" title="Bezárás">×</button>
+      </div>
+      <div id="download-notice-actions" class="download-notice-actions">
+        <button id="btn-download-reveal" class="download-notice-btn" title="Mappa megnyitása">Mappa</button>
+        <button id="btn-download-open" class="download-notice-btn" title="Letöltött fájl megnyitása">Megnyitás</button>
+      </div>
     </div>
 
     <!-- Alsó sáv: Témaváltó és Beállítások -->
@@ -445,6 +589,131 @@
     window.applyThemeFromBackend = function(theme) {
       applyTheme(theme, false);
     };
+
+    let downloadNoticeTimer = null;
+    let lastDownloadPath = '';
+    let lastDoneBaseName = '';
+    let doneRepeatCount = 0;
+
+    function baseDownloadName(name) {
+      return String(name || '')
+        .trim()
+        .replace(/\s*\(\d+\)(?=\.[^.]+$|$)/, '')
+        .toLowerCase();
+    }
+
+    function hideDownloadNotice() {
+      const box = document.getElementById('download-notice');
+      if (box) {
+        box.classList.remove('visible', 'is-done', 'is-error');
+      }
+      if (downloadNoticeTimer && typeof clearTimeout === 'function') {
+        clearTimeout(downloadNoticeTimer);
+      }
+      downloadNoticeTimer = null;
+      doneRepeatCount = 0;
+      lastDoneBaseName = '';
+    }
+
+    window.showDownloadNotice = function(info) {
+      const data = info || {};
+      const status = data.status || 'done';
+      const filename = data.filename || 'Fájl';
+      const filepath = data.path || '';
+      const box = document.getElementById('download-notice');
+      const iconEl = document.getElementById('download-notice-icon');
+      const titleEl = document.getElementById('download-notice-title');
+      const fileEl = document.getElementById('download-notice-file');
+      const countEl = document.getElementById('download-notice-count');
+      const actionsEl = document.getElementById('download-notice-actions');
+      if (!box) return;
+
+      if (downloadNoticeTimer && typeof clearTimeout === 'function') {
+        clearTimeout(downloadNoticeTimer);
+        downloadNoticeTimer = null;
+      }
+
+      if (filepath) {
+        lastDownloadPath = filepath;
+      }
+
+      box.classList.remove('is-done', 'is-error');
+      box.classList.add('visible');
+
+      if (status === 'downloading') {
+        if (iconEl) iconEl.textContent = '⬇';
+        if (titleEl) titleEl.textContent = 'Letöltés folyamatban...';
+        if (actionsEl) actionsEl.style.display = 'none';
+        box.title = `Letöltés: ${filename}`;
+      } else if (status === 'error') {
+        box.classList.add('is-error');
+        if (iconEl) iconEl.textContent = '!';
+        if (titleEl) titleEl.textContent = 'Letöltési hiba';
+        if (actionsEl) actionsEl.style.display = 'none';
+        box.title = `Letöltési hiba: ${filename}`;
+        downloadNoticeTimer = setTimeout(hideDownloadNotice, 10000);
+      } else {
+        box.classList.add('is-done');
+        if (iconEl) iconEl.textContent = '✓';
+        if (titleEl) titleEl.textContent = 'Mentve a Letöltésekbe';
+        if (actionsEl) actionsEl.style.display = 'flex';
+        const norm = baseDownloadName(filename);
+        if (norm && norm === lastDoneBaseName) {
+          doneRepeatCount += 1;
+        } else {
+          lastDoneBaseName = norm;
+          doneRepeatCount = 1;
+        }
+        box.title = `${filename} mentve a Letöltések mappába`;
+        downloadNoticeTimer = setTimeout(hideDownloadNotice, 15000);
+      }
+
+      if (fileEl) {
+        fileEl.textContent = filename;
+        fileEl.title = filepath || filename;
+      }
+      if (countEl) {
+        if (status === 'done' && doneRepeatCount > 1) {
+          countEl.textContent = `×${doneRepeatCount}`;
+          countEl.classList.add('visible');
+        } else {
+          countEl.textContent = '';
+          countEl.classList.remove('visible');
+        }
+      }
+    };
+
+    (function bindDownloadNoticeControls() {
+      const box = document.getElementById('download-notice');
+      const btnDismiss = document.getElementById('btn-download-dismiss');
+      const btnReveal = document.getElementById('btn-download-reveal');
+      const btnOpen = document.getElementById('btn-download-open');
+      if (btnDismiss) {
+        btnDismiss.addEventListener('click', (e) => {
+          if (e && e.stopPropagation) e.stopPropagation();
+          hideDownloadNotice();
+        });
+      }
+      if (btnReveal) {
+        btnReveal.addEventListener('click', (e) => {
+          if (e && e.stopPropagation) e.stopPropagation();
+          sendMsg({ type: 'REVEAL_DOWNLOAD_PATH', path: lastDownloadPath });
+        });
+      }
+      if (btnOpen) {
+        btnOpen.addEventListener('click', (e) => {
+          if (e && e.stopPropagation) e.stopPropagation();
+          sendMsg({ type: 'OPEN_DOWNLOAD_PATH', path: lastDownloadPath });
+        });
+      }
+      if (box) {
+        box.addEventListener('click', () => {
+          if (isCollapsed) {
+            sendMsg({ type: 'REVEAL_DOWNLOAD_PATH', path: lastDownloadPath });
+          }
+        });
+      }
+    })();
 
     function sendMsg(payload) {
       if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function') {

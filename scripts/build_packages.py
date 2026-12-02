@@ -29,7 +29,7 @@ def get_project_version() -> str:
                     return str(v).strip()
         except Exception:
             pass
-    return "1.19"
+    return "1.20"
 
 
 VERSION = get_project_version()

@@ -104,7 +104,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.19"
+APP_VERSION = "1.20"
 INSTANCE_SOCKET_NAME = "tabbedclient.sock"
 
 
@@ -1156,6 +1156,17 @@ class TabbedClientWindow(Gtk.Window):
             counter += 1
         return dest_path
 
+    def _notify_sidebar_download(self, status: str, filename: str, filepath: str = ""):
+        if not hasattr(self, "sidebar_webview") or not self.sidebar_webview:
+            return
+        payload = json.dumps({
+            "status": status,
+            "filename": filename or "Fájl",
+            "path": filepath or "",
+        })
+        js = f"if (window.showDownloadNotice) {{ window.showDownloadNotice({payload}); }}"
+        GLib.idle_add(lambda: (self.sidebar_webview.run_javascript(js, None, None, None), False)[1])
+
     def _show_download_notification(self, title: str, body: str, filepath: str = ""):
         if Notify and Notify.is_initted():
             try:
@@ -1192,6 +1203,7 @@ class TabbedClientWindow(Gtk.Window):
         download.set_destination(dest_uri)
         download.set_allow_overwrite(False)
         print(f"[TabbedClient] Letöltési cél meghatározva: {dest_path}")
+        self._notify_sidebar_download("downloading", clean_name, dest_path)
         return True
 
     def _on_download_finished(self, download: WebKit2.Download):
@@ -1204,6 +1216,7 @@ class TabbedClientWindow(Gtk.Window):
                 filepath = dest.replace("file://", "")
         filename = os.path.basename(filepath) if filepath else "Fájl"
         print(f"[TabbedClient] Letöltés sikeresen befejeződött: {filepath}")
+        self._notify_sidebar_download("done", filename, filepath)
         self._show_download_notification(
             title="Letöltés kész",
             body=f"{filename} mentve a Letöltések mappába.",
@@ -1212,6 +1225,7 @@ class TabbedClientWindow(Gtk.Window):
 
     def _on_download_failed(self, download: WebKit2.Download, error):
         print(f"[TabbedClient Letöltési Hiba] {error}", file=sys.stderr)
+        self._notify_sidebar_download("error", str(error), "")
         self._show_download_notification(
             title="Letöltési hiba",
             body=f"A letöltés meghiúsult: {error}",
@@ -1252,6 +1266,7 @@ class TabbedClientWindow(Gtk.Window):
                 f.write(file_bytes)
 
             print(f"[TabbedClient] Csatolmány sikeresen lementve: {dest_path}")
+            self._notify_sidebar_download("done", clean_filename, dest_path)
             self._show_download_notification(
                 title="Letöltés kész",
                 body=f"{clean_filename} mentve a Letöltések mappába.",
@@ -3118,6 +3133,22 @@ class TabbedClientWindow(Gtk.Window):
         elif msg_type == "DELETE_TAB":
             tab_id = msg.get("id") or msg.get("tabId")
             self._delete_tab_by_id(tab_id)
+
+        elif msg_type == "REVEAL_DOWNLOAD_PATH":
+            target = (msg.get("path") or "").strip()
+            folder = os.path.dirname(target) if target and os.path.exists(target) else self.get_download_dir()
+            try:
+                subprocess.Popen(["xdg-open", folder], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception as err:
+                print(f"[Reveal Download Error] {err}", file=sys.stderr)
+
+        elif msg_type == "OPEN_DOWNLOAD_PATH":
+            target = (msg.get("path") or "").strip()
+            to_open = target if target and os.path.exists(target) else self.get_download_dir()
+            try:
+                subprocess.Popen(["xdg-open", to_open], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception as err:
+                print(f"[Open Download Error] {err}", file=sys.stderr)
 
 
 def main():
