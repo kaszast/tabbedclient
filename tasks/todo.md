@@ -107,3 +107,7 @@
 - [x] Linux `edit-tab` háttérszinkron-ütközés javítása (v1.18):
   - [x] `welcome.html`: `activeModalMode` védelem és `OPEN_EDIT_TAB` küldése Dashboard szerkesztéskor, hogy a háttérfülek `sync_all_views()` frissítései ne állítsák vissza az ikonválasztót `site` alapértelmezettre
   - [x] `tabbedclient.py` és `main.rs`: `OPEN_EDIT_TAB` kezelése, `tests/test_tabs.js` VM regressziós teszt, `1.18` verzió és `dist/` csomagok újraépítése
+- [x] Windows Gmail melléklet-letöltés javítása (v1.19):
+  - [x] `main.rs`: `on_download` (`DownloadEvent::Requested`/`Finished`) kezelő bekötése gyermek WebView-kra és popupokra (`Downloads` útvonal + popup bezárás)
+  - [x] `main.rs`: `is_in_app_download_url` és `interceptLink` védelem (`view=att`, `disp=safe`, `mail-attachment.googleusercontent.com`, `usercontent.google.com`), hogy sem bal klikk, sem `Ctrl+bal` ne dobja ki munkamenet-süti nélküli külső böngészőbe vagy hibás popupba a mellékletet
+  - [x] Verziószám 1.19-re növelve, tesztek (`npm test` 9/9 zöld) és `dist/` csomagok újraépítve

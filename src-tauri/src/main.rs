@@ -9,14 +9,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::{NewWindowResponse, WebviewBuilder, WebviewWindowBuilder};
+use tauri::webview::{DownloadEvent, NewWindowResponse, WebviewBuilder, WebviewWindowBuilder};
 use tauri::window::WindowBuilder;
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Url, Webview, WebviewUrl,
     Window, WindowEvent,
 };
 
-const APP_VERSION: &str = "1.18";
+const APP_VERSION: &str = "1.19";
 const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
 const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -486,6 +486,20 @@ fn extract_real_target_url(uri: &str) -> String {
     uri.to_string()
 }
 
+fn is_in_app_download_url(uri: &str) -> bool {
+    let lower = uri.to_lowercase();
+    lower.contains("mail-attachment.googleusercontent.com")
+        || lower.contains("usercontent.google.com")
+        || lower.contains("view=att")
+        || lower.contains("disp=safe")
+        || lower.contains("export=download")
+        || lower.contains("download=1")
+        || lower.contains("response-content-disposition=attachment")
+        || (lower.contains("mail.google.") && (lower.contains("/attachment") || lower.contains("attid=")))
+        || lower.contains("files.slack.com")
+        || lower.contains("cdn.discordapp.com/attachments")
+}
+
 fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
     let real_target = extract_real_target_url(target_uri);
     let Ok(parsed_target) = Url::parse(&real_target) else {
@@ -497,6 +511,9 @@ fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
     }
     if scheme != "http" && scheme != "https" {
         return true;
+    }
+    if is_in_app_download_url(&real_target) {
+        return false;
     }
     if is_auth_or_login_url(tab_base_url, &real_target) {
         return false;
@@ -534,7 +551,8 @@ fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
             || target_host.starts_with("apis.google.")
             || target_host.starts_with("clients6.google.")
             || target_host.ends_with("gstatic.com")
-            || target_host.ends_with("googleusercontent.com");
+            || target_host.ends_with("googleusercontent.com")
+            || target_host.ends_with("usercontent.google.com");
         return !google_internal;
     }
     let same_meta = (base_host.contains("facebook.com") || base_host.contains("messenger.com") || base_host.contains("whatsapp.com"))
@@ -668,6 +686,57 @@ fn resolve_tab_icon_fields(payload: &Value, title: &str, url: &str) -> (String, 
     (icon_mode, icon, custom_icon)
 }
 
+fn handle_download_event<R: Runtime>(
+    app: &AppHandle<R>,
+    event: DownloadEvent<'_>,
+    popup_label_to_close: Option<&str>,
+) -> bool {
+    match event {
+        DownloadEvent::Requested { url, destination } => {
+            let needs_dir = destination.is_relative() || destination.file_name().is_none();
+            if needs_dir {
+                if let Ok(dl_dir) = app.path().download_dir() {
+                    let _ = std::fs::create_dir_all(&dl_dir);
+                    let fname = destination
+                        .file_name()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_os_string())
+                        .or_else(|| {
+                            url.path_segments()
+                                .and_then(|mut segs| segs.next_back())
+                                .filter(|s| !s.is_empty())
+                                .map(std::ffi::OsString::from)
+                        })
+                        .unwrap_or_else(|| std::ffi::OsString::from("attachment.bin"));
+                    *destination = dl_dir.join(fname);
+                }
+            } else if let Some(parent) = destination.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            true
+        }
+        DownloadEvent::Finished { url: _, path, success } => {
+            if let Some(lbl) = popup_label_to_close {
+                let app_c = app.clone();
+                let lbl_s = lbl.to_string();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(pw) = app_c.get_webview_window(&lbl_s) {
+                        let _ = pw.close();
+                    }
+                });
+            }
+            if success {
+                if let Some(saved_path) = path {
+                    println!("[TabbedClient] Letöltés kész: {:?}", saved_path);
+                }
+            }
+            true
+        }
+        #[allow(unreachable_patterns)]
+        _ => true,
+    }
+}
+
 fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
     let label = webview_label_for_tab(&tab.id);
     if app.get_webview(&label).is_some() {
@@ -693,8 +762,10 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
     let base_url_nav = tab.url.clone();
     let base_url_popup = tab.url.clone();
     let tab_id_title = tab.id.clone();
+    let tab_label_dl = label.clone();
     let app_handle_nav = app.clone();
     let app_handle_nw = app.clone();
+    let app_handle_dl = app.clone();
     let app_handle_title = app.clone();
     let app_handle_popup = app.clone();
     let data_dir_popup = data_dir.clone();
@@ -707,6 +778,17 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
           window.open('https://tabbed-external-force.invalid/?u=' + encodeURIComponent(url), '_blank', 'noopener');
         } catch (err) {}
       }
+      function isAttachmentUrl(lower) {
+        return lower.indexOf('mail-attachment.googleusercontent.com') !== -1 ||
+          lower.indexOf('usercontent.google.com') !== -1 ||
+          lower.indexOf('view=att') !== -1 ||
+          lower.indexOf('disp=safe') !== -1 ||
+          lower.indexOf('export=download') !== -1 ||
+          lower.indexOf('download=1') !== -1 ||
+          lower.indexOf('files.slack.com') !== -1 ||
+          lower.indexOf('cdn.discordapp.com/attachments') !== -1 ||
+          (lower.indexOf('mail.google.') !== -1 && (lower.indexOf('/attachment') !== -1 || lower.indexOf('attid=') !== -1));
+      }
       function interceptLink(e) {
         var el = e.target && e.target.closest ? e.target.closest('a[href]') : null;
         if (!el) return;
@@ -718,7 +800,15 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
         var isInternalPseudo = lower.startsWith('about:') || lower.startsWith('blob:') || lower.startsWith('data:');
         var isCtrl = (e.type === 'click' && (e.ctrlKey || e.metaKey) && e.button === 0);
         var isMiddle = (e.type === 'auxclick' && e.button === 1);
-        if ((!isHttp && !isInternalPseudo) || isCtrl || isMiddle) {
+        if (el.hasAttribute('download') || isInternalPseudo || isAttachmentUrl(lower)) {
+          if ((isCtrl || isMiddle) && isHttp) {
+            e.preventDefault();
+            e.stopPropagation();
+            window.location.assign(full);
+          }
+          return;
+        }
+        if (!isHttp || isCtrl || isMiddle) {
           e.preventDefault();
           e.stopPropagation();
           forceExternal(full);
@@ -733,6 +823,7 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
         .disable_drag_drop_handler()
         .zoom_hotkeys_enabled(true)
         .initialization_script_for_all_frames(external_link_script)
+        .on_download(move |_wv, event| handle_download_event(&app_handle_dl, event, None))
         .on_navigation(move |target_url| {
             let s = target_url.as_str();
             if let Some(forced) = extract_forced_external_url(s) {
@@ -751,6 +842,17 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
                 open_external_url(&app_handle_nw, &forced);
                 return NewWindowResponse::Deny;
             }
+            if !url_str.is_empty() && is_in_app_download_url(url_str) {
+                let app_nav = app_handle_nw.clone();
+                let lbl_nav = tab_label_dl.clone();
+                let dl_url = url.clone();
+                let _ = app_handle_nw.run_on_main_thread(move || {
+                    if let Some(wv) = app_nav.get_webview(&lbl_nav) {
+                        let _ = wv.navigate(dl_url);
+                    }
+                });
+                return NewWindowResponse::Deny;
+            }
             if !url_str.is_empty()
                 && !url_str.starts_with("about:")
                 && !url_str.starts_with("javascript:")
@@ -765,13 +867,18 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
             let base_inner_nw = base_url_popup.clone();
             let app_popup_nav = app_handle_popup.clone();
             let app_popup_nw = app_handle_popup.clone();
+            let app_popup_dl = app_handle_popup.clone();
             let popup_label_nav = popup_label.clone();
+            let popup_label_dl = popup_label.clone();
             let popup_builder =
                 WebviewWindowBuilder::new(&app_handle_popup, popup_label, WebviewUrl::External(url))
                     .data_directory(data_dir_popup.clone())
                     .disable_drag_drop_handler()
                     .zoom_hotkeys_enabled(true)
                     .initialization_script_for_all_frames(external_link_script)
+                    .on_download(move |_wv, event| {
+                        handle_download_event(&app_popup_dl, event, Some(&popup_label_dl))
+                    })
                     .window_features(features)
                     .title("TabbedClient")
                     .on_navigation(move |u| {

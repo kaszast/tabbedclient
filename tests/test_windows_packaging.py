@@ -24,7 +24,7 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         with open(tauri_conf, "r", encoding="utf-8") as f:
             cfg = json.load(f)
 
-        self.assertEqual(cfg.get("version"), "1.18.0")
+        self.assertEqual(cfg.get("version"), "1.19.0")
         bundle = cfg.get("bundle", {})
         self.assertIn("icons/icon.ico", bundle.get("icon", []))
         win_cfg = bundle.get("windows", {})
@@ -59,6 +59,10 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         self.assertIn("initialization_script_for_all_frames", rust_src)
         self.assertIn("run_on_main_thread", rust_src)
         self.assertIn("tabbed-external-force.invalid", rust_src)
+        self.assertIn("on_download", rust_src)
+        self.assertIn("DownloadEvent::Requested", rust_src)
+        self.assertIn("is_in_app_download_url", rust_src)
+        self.assertIn("usercontent.google.com", rust_src)
         self.assertIn('"EDIT_TAB"', rust_src)
 
     def test_windows_installer_kit_files_and_ci_workflow_exist(self):
