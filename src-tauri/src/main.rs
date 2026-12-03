@@ -17,7 +17,7 @@ use tauri::{
 };
 use tauri_plugin_notification::NotificationExt;
 
-const APP_VERSION: &str = "1.20";
+const APP_VERSION: &str = "1.21";
 const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
 const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -396,14 +396,19 @@ fn sync_all_views<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-fn extract_forced_external_url(uri: &str) -> Option<String> {
+fn extract_forced_external_url(uri: &str) -> Option<(String, bool)> {
     let parsed = Url::parse(uri).ok()?;
     if parsed.host_str() == Some("tabbed-external-force.invalid") {
+        let mut target_url = None;
+        let mut in_background = false;
         for (k, v) in parsed.query_pairs() {
             if k == "u" && !v.is_empty() {
-                return Some(v.to_string());
+                target_url = Some(v.to_string());
+            } else if k == "bg" && (v == "1" || v.eq_ignore_ascii_case("true")) {
+                in_background = true;
             }
         }
+        return target_url.map(|u| (u, in_background));
     }
     None
 }
@@ -573,6 +578,84 @@ fn is_external_link(tab_base_url: &str, target_uri: &str) -> bool {
     true
 }
 
+#[cfg(target_os = "windows")]
+fn get_main_hwnd_raw<R: Runtime>(app: &AppHandle<R>) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Some(win) = app.get_window("main") {
+        if let Ok(wh) = win.window_handle() {
+            if let RawWindowHandle::Win32(h) = wh.as_raw() {
+                return h.hwnd.get();
+            }
+        }
+    }
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as isize }
+}
+
+#[cfg(target_os = "windows")]
+fn restore_foreground_window_win32(target_hwnd_raw: isize) -> bool {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+        SetWindowPos, HWND_TOP, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    };
+    if target_hwnd_raw == 0 {
+        return false;
+    }
+    let target_hwnd = target_hwnd_raw as HWND;
+    unsafe {
+        let fg_hwnd = GetForegroundWindow();
+        if fg_hwnd == target_hwnd {
+            return false;
+        }
+        let fg_tid = if !fg_hwnd.is_null() {
+            GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let cur_tid = GetCurrentThreadId();
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let _ = SetWindowPos(
+            target_hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        let _ = BringWindowToTop(target_hwnd);
+        let _ = SetForegroundWindow(target_hwnd);
+        if attached {
+            let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+        }
+        true
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn spawn_windows_url_no_activate(real_url: &str, owner_hwnd_raw: isize) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+
+    let verb: Vec<u16> = OsStr::new("open").encode_wide().chain(Some(0)).collect();
+    let file: Vec<u16> = OsStr::new(real_url).encode_wide().chain(Some(0)).collect();
+    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    sei.hwnd = owner_hwnd_raw as HWND;
+    sei.lpVerb = verb.as_ptr();
+    sei.lpFile = file.as_ptr();
+    sei.nShow = SW_SHOWNOACTIVATE;
+    unsafe { ShellExecuteExW(&mut sei) != 0 }
+}
+
 fn spawn_external_open(real_url: String) {
     if tauri_plugin_opener::open_url(&real_url, None::<&str>).is_err() {
         #[cfg(target_os = "windows")]
@@ -591,12 +674,55 @@ fn spawn_external_open(real_url: String) {
     }
 }
 
-fn open_external_url<R: Runtime>(app: &AppHandle<R>, url: &str) {
+fn open_external_url<R: Runtime>(app: &AppHandle<R>, url: &str, in_background: bool) {
     let real_url = extract_real_target_url(url);
     let url_for_main = real_url.clone();
-    if app.run_on_main_thread(move || {
-        spawn_external_open(url_for_main);
-    }).is_err() {
+    #[cfg(target_os = "windows")]
+    let app_for_main = app.clone();
+    if app
+        .run_on_main_thread(move || {
+            #[cfg(target_os = "windows")]
+            if in_background {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    LockSetForegroundWindow, LSFW_LOCK, LSFW_UNLOCK,
+                };
+                let main_hwnd = get_main_hwnd_raw(&app_for_main);
+                unsafe {
+                    let _ = LockSetForegroundWindow(LSFW_LOCK);
+                }
+                if !spawn_windows_url_no_activate(&url_for_main, main_hwnd) {
+                    spawn_external_open(url_for_main.clone());
+                }
+                if restore_foreground_window_win32(main_hwnd) {
+                    if let Some(win) = app_for_main.get_window("main") {
+                        let _ = win.set_focus();
+                    }
+                }
+                let app_focus = app_for_main.clone();
+                std::thread::spawn(move || {
+                    for delay_ms in [40u64, 80, 120, 180, 250] {
+                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                        let app_inner = app_focus.clone();
+                        let _ = app_focus.run_on_main_thread(move || {
+                            if restore_foreground_window_win32(main_hwnd) {
+                                if let Some(win) = app_inner.get_window("main") {
+                                    let _ = win.set_focus();
+                                }
+                            }
+                        });
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    let _ = app_focus.run_on_main_thread(|| unsafe {
+                        let _ = LockSetForegroundWindow(LSFW_UNLOCK);
+                    });
+                });
+                return;
+            }
+            let _ = in_background;
+            spawn_external_open(url_for_main);
+        })
+        .is_err()
+    {
         spawn_external_open(real_url);
     }
 }
@@ -808,6 +934,222 @@ fn handle_download_event<R: Runtime>(
     }
 }
 
+fn build_external_link_script(tab_base_url: &str) -> String {
+    let base_url_json = serde_json::to_string(tab_base_url).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"(function(){{
+  if (window.__tabbedExternalHooked) return;
+  window.__tabbedExternalHooked = true;
+  var TAB_BASE_URL = {base_url_json};
+  var lastBgIntentUntil = 0;
+
+  function forceExternal(url, inBackground) {{
+    try {{
+      var target = 'https://tabbed-external-force.invalid/?bg=' + (inBackground ? '1' : '0') + '&u=' + encodeURIComponent(url);
+      if (window.__tabbedOrigOpen) {{
+        window.__tabbedOrigOpen.call(window, target, '_blank', 'noopener');
+      }} else {{
+        window.open(target, '_blank', 'noopener');
+      }}
+    }} catch (err) {{}}
+  }}
+
+  function extractRealTargetUrl(uri) {{
+    try {{
+      var parsed = new URL(uri, window.location.href);
+      var host = (parsed.hostname || '').toLowerCase();
+      var path = (parsed.pathname || '').toLowerCase();
+      var isRedir = (host.indexOf('google.') !== -1 && path.indexOf('/url') === 0) ||
+        host.indexOf('l.messenger.') === 0 ||
+        host.indexOf('l.facebook.') === 0 ||
+        host.indexOf('lm.facebook.') === 0 ||
+        host.indexOf('slack-redir.net') !== -1 ||
+        host.indexOf('safelinks.protection.outlook.com') !== -1;
+      if (isRedir) {{
+        var keys = ['q', 'u', 'url', 'target'];
+        for (var i = 0; i < keys.length; i++) {{
+          var val = parsed.searchParams.get(keys[i]);
+          if (val && (val.indexOf('http://') === 0 || val.indexOf('https://') === 0)) {{
+            return val;
+          }}
+        }}
+      }}
+      return parsed.href;
+    }} catch (e) {{
+      return uri;
+    }}
+  }}
+
+  function isAttachmentUrl(lower) {{
+    return lower.indexOf('mail-attachment.googleusercontent.com') !== -1 ||
+      lower.indexOf('usercontent.google.com') !== -1 ||
+      lower.indexOf('view=att') !== -1 ||
+      lower.indexOf('disp=safe') !== -1 ||
+      lower.indexOf('export=download') !== -1 ||
+      lower.indexOf('download=1') !== -1 ||
+      lower.indexOf('response-content-disposition=attachment') !== -1 ||
+      lower.indexOf('files.slack.com') !== -1 ||
+      lower.indexOf('cdn.discordapp.com/attachments') !== -1 ||
+      (lower.indexOf('mail.google.') !== -1 && (lower.indexOf('/attachment') !== -1 || lower.indexOf('attid=') !== -1));
+  }}
+
+  function getRootDomain(host) {{
+    var parts = (host || '').toLowerCase().split('.').filter(Boolean);
+    if (parts.length < 2) return host;
+    return parts[parts.length - 2] + '.' + parts[parts.length - 1];
+  }}
+
+  function isAuthOrLoginUrl(uri) {{
+    try {{
+      var parsed = new URL(uri);
+      var host = (parsed.hostname || '').toLowerCase();
+      var path = (parsed.pathname || '').toLowerCase();
+      if (host.indexOf('fbsbx.com') !== -1 || path.indexOf('maw_proxy_page') !== -1) return true;
+      var authHosts = [
+        'accounts.google.', 'login.microsoftonline.', 'login.live.',
+        'appleid.apple.', 'auth.slack.', 'auth0.', 'okta.',
+        'identity.', 'cas.', 'sso.', 'msftauth.net', 'msauth.net'
+      ];
+      for (var i = 0; i < authHosts.length; i++) {{
+        if (host.indexOf(authHosts[i]) !== -1) return true;
+      }}
+      var baseHost = '';
+      try {{ baseHost = (new URL(TAB_BASE_URL)).hostname.toLowerCase(); }} catch (e) {{}}
+      if (baseHost && host && getRootDomain(baseHost) === getRootDomain(host)) {{
+        var authPaths = ['/oauth', '/oauth2', '/saml', '/sso', '/login', '/signin', '/auth', '/authenticate', '/session', '/checkpoint'];
+        for (var j = 0; j < authPaths.length; j++) {{
+          var p = authPaths[j];
+          if (path === p || path.indexOf(p + '/') === 0) return true;
+        }}
+      }}
+    }} catch (e) {{}}
+    return false;
+  }}
+
+  function isExternalForScript(rawUrl) {{
+    var real = extractRealTargetUrl(rawUrl);
+    var lower = (real || '').toLowerCase();
+    if (!lower || lower.indexOf('javascript:') === 0 || lower.indexOf('about:') === 0 ||
+        lower.indexOf('blob:') === 0 || lower.indexOf('data:') === 0 ||
+        lower.indexOf('file:') === 0 || lower.indexOf('tauri:') === 0) {{
+      return false;
+    }}
+    if (lower.indexOf('http://') !== 0 && lower.indexOf('https://') !== 0) {{
+      return true;
+    }}
+    if (isAttachmentUrl(lower) || isAuthOrLoginUrl(real)) {{
+      return false;
+    }}
+    try {{
+      var parsedTarget = new URL(real);
+      var targetHost = parsedTarget.hostname.toLowerCase();
+      var targetPath = parsedTarget.pathname.toLowerCase();
+      var baseHost = (new URL(TAB_BASE_URL || window.location.href)).hostname.toLowerCase();
+      if (!baseHost || !targetHost) return false;
+      if (baseHost.indexOf('messenger.com') !== -1 || baseHost === 'm.me') {{
+        if (targetHost.indexOf('facebook.com') !== -1 || targetHost.indexOf('fb.com') !== -1 || targetHost.indexOf('fb.me') !== -1) return true;
+        var fbPaths = ['/events', '/groups', '/pages', '/watch', '/marketplace', '/photo', '/permalink', '/story'];
+        for (var i = 0; i < fbPaths.length; i++) {{
+          if (targetPath.indexOf(fbPaths[i]) === 0) return true;
+        }}
+      }}
+      if (targetHost === baseHost) return false;
+      if (baseHost.endsWith('.google.com') || baseHost === 'google.com' || baseHost.endsWith('.gmail.com') || baseHost === 'gmail.com') {{
+        var gInternal = targetHost.indexOf('mail.google.') === 0 ||
+          targetHost.indexOf('chat.google.') === 0 ||
+          targetHost.indexOf('meet.google.') === 0 ||
+          targetHost.indexOf('contacts.google.') === 0 ||
+          targetHost.indexOf('accounts.google.') === 0 ||
+          targetHost.indexOf('apis.google.') === 0 ||
+          targetHost.indexOf('clients6.google.') === 0 ||
+          targetHost === 'gstatic.com' || targetHost.endsWith('.gstatic.com') ||
+          targetHost === 'googleusercontent.com' || targetHost.endsWith('.googleusercontent.com') ||
+          targetHost === 'usercontent.google.com' || targetHost.endsWith('.usercontent.google.com');
+        return !gInternal;
+      }}
+      var sameMeta = (baseHost.indexOf('facebook.com') !== -1 || baseHost.indexOf('messenger.com') !== -1 || baseHost.indexOf('whatsapp.com') !== -1) &&
+        (targetHost.indexOf('fbsbx.com') !== -1 || targetHost.indexOf('fbcdn.net') !== -1);
+      if (sameMeta) return false;
+      if (getRootDomain(baseHost) === getRootDomain(targetHost)) return false;
+      return true;
+    }} catch (e) {{
+      return false;
+    }}
+  }}
+
+  if (typeof window.open === 'function') {{
+    window.__tabbedOrigOpen = window.open;
+    window.open = function(url, target, features) {{
+      if (typeof url === 'string' && url.indexOf('tabbed-external-force.invalid') === -1) {{
+        var trimmed = url.trim();
+        var lower = trimmed.toLowerCase();
+        var isPseudo = !trimmed || lower.indexOf('about:') === 0 || lower.indexOf('javascript:') === 0 || lower.indexOf('blob:') === 0 || lower.indexOf('data:') === 0;
+        if (!isPseudo && !isAttachmentUrl(lower) && !isAuthOrLoginUrl(trimmed)) {{
+          var bgIntent = Date.now() < lastBgIntentUntil;
+          if (bgIntent || isExternalForScript(trimmed)) {{
+            forceExternal(trimmed, bgIntent);
+            return null;
+          }}
+        }}
+      }}
+      return window.__tabbedOrigOpen.apply(window, arguments);
+    }};
+  }}
+
+  document.addEventListener('mousedown', function(e) {{
+    if ((e.ctrlKey || e.metaKey || e.button === 1) && e.button !== 2) {{
+      lastBgIntentUntil = Date.now() + 1000;
+    }}
+  }}, true);
+
+  function interceptLink(e) {{
+    var isCtrl = (e.type === 'click' && (e.ctrlKey || e.metaKey) && e.button === 0);
+    var isMiddle = (e.type === 'auxclick' && e.button === 1);
+    var isLeft = (e.type === 'click' && !e.ctrlKey && !e.metaKey && e.button === 0);
+    if (!isCtrl && !isMiddle && !isLeft) return;
+    if (isCtrl || isMiddle) {{
+      lastBgIntentUntil = Date.now() + 1000;
+    }}
+
+    var el = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!el) return;
+    var raw = el.getAttribute('href') || '';
+    if (!raw || raw.charAt(0) === '#' || raw.toLowerCase().indexOf('javascript:') === 0) return;
+    var full = el.href || raw;
+    var lower = full.toLowerCase();
+    var isHttp = lower.indexOf('http://') === 0 || lower.indexOf('https://') === 0;
+    var isInternalPseudo = lower.indexOf('about:') === 0 || lower.indexOf('blob:') === 0 || lower.indexOf('data:') === 0;
+
+    if (el.hasAttribute('download') || isInternalPseudo || isAttachmentUrl(lower)) {{
+      if ((isCtrl || isMiddle) && isHttp) {{
+        e.preventDefault();
+        e.stopPropagation();
+        window.location.assign(full);
+      }}
+      return;
+    }}
+
+    if (isCtrl || isMiddle) {{
+      e.preventDefault();
+      e.stopPropagation();
+      forceExternal(full, true);
+      return;
+    }}
+
+    if (isLeft && (!isHttp || isExternalForScript(full))) {{
+      e.preventDefault();
+      e.stopPropagation();
+      forceExternal(full, false);
+    }}
+  }}
+
+  document.addEventListener('click', interceptLink, true);
+  document.addEventListener('auxclick', interceptLink, true);
+}})();"#,
+        base_url_json = base_url_json
+    )
+}
+
 fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
     let label = webview_label_for_tab(&tab.id);
     if app.get_webview(&label).is_some() {
@@ -841,53 +1183,8 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
     let app_handle_popup = app.clone();
     let data_dir_popup = data_dir.clone();
 
-    let external_link_script = r#"(function(){
-      if (window.__tabbedExternalHooked) return;
-      window.__tabbedExternalHooked = true;
-      function forceExternal(url) {
-        try {
-          window.open('https://tabbed-external-force.invalid/?u=' + encodeURIComponent(url), '_blank', 'noopener');
-        } catch (err) {}
-      }
-      function isAttachmentUrl(lower) {
-        return lower.indexOf('mail-attachment.googleusercontent.com') !== -1 ||
-          lower.indexOf('usercontent.google.com') !== -1 ||
-          lower.indexOf('view=att') !== -1 ||
-          lower.indexOf('disp=safe') !== -1 ||
-          lower.indexOf('export=download') !== -1 ||
-          lower.indexOf('download=1') !== -1 ||
-          lower.indexOf('files.slack.com') !== -1 ||
-          lower.indexOf('cdn.discordapp.com/attachments') !== -1 ||
-          (lower.indexOf('mail.google.') !== -1 && (lower.indexOf('/attachment') !== -1 || lower.indexOf('attid=') !== -1));
-      }
-      function interceptLink(e) {
-        var el = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-        if (!el) return;
-        var raw = el.getAttribute('href') || '';
-        if (!raw || raw.startsWith('#') || raw.toLowerCase().startsWith('javascript:')) return;
-        var full = el.href || raw;
-        var lower = full.toLowerCase();
-        var isHttp = lower.startsWith('http://') || lower.startsWith('https://');
-        var isInternalPseudo = lower.startsWith('about:') || lower.startsWith('blob:') || lower.startsWith('data:');
-        var isCtrl = (e.type === 'click' && (e.ctrlKey || e.metaKey) && e.button === 0);
-        var isMiddle = (e.type === 'auxclick' && e.button === 1);
-        if (el.hasAttribute('download') || isInternalPseudo || isAttachmentUrl(lower)) {
-          if ((isCtrl || isMiddle) && isHttp) {
-            e.preventDefault();
-            e.stopPropagation();
-            window.location.assign(full);
-          }
-          return;
-        }
-        if (!isHttp || isCtrl || isMiddle) {
-          e.preventDefault();
-          e.stopPropagation();
-          forceExternal(full);
-        }
-      }
-      document.addEventListener('click', interceptLink, true);
-      document.addEventListener('auxclick', interceptLink, true);
-    })();"#;
+    let external_link_script = build_external_link_script(&tab.url);
+    let external_link_script_popup = external_link_script.clone();
 
     let builder = WebviewBuilder::new(label.clone(), WebviewUrl::External(parsed_url))
         .data_directory(data_dir)
@@ -897,20 +1194,20 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
         .on_download(move |_wv, event| handle_download_event(&app_handle_dl, event, None))
         .on_navigation(move |target_url| {
             let s = target_url.as_str();
-            if let Some(forced) = extract_forced_external_url(s) {
-                open_external_url(&app_handle_nav, &forced);
+            if let Some((forced, in_bg)) = extract_forced_external_url(s) {
+                open_external_url(&app_handle_nav, &forced, in_bg);
                 return false;
             }
             if is_external_link(&base_url_nav, s) {
-                open_external_url(&app_handle_nav, s);
+                open_external_url(&app_handle_nav, s, false);
                 return false;
             }
             true
         })
         .on_new_window(move |url, features| {
             let url_str = url.as_str();
-            if let Some(forced) = extract_forced_external_url(url_str) {
-                open_external_url(&app_handle_nw, &forced);
+            if let Some((forced, in_bg)) = extract_forced_external_url(url_str) {
+                open_external_url(&app_handle_nw, &forced, in_bg);
                 return NewWindowResponse::Deny;
             }
             if !url_str.is_empty() && is_in_app_download_url(url_str) {
@@ -929,7 +1226,7 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
                 && !url_str.starts_with("javascript:")
                 && is_external_link(&base_url_popup, url_str)
             {
-                open_external_url(&app_handle_nw, url_str);
+                open_external_url(&app_handle_nw, url_str, false);
                 return NewWindowResponse::Deny;
             }
             let pid = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -946,7 +1243,7 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
                     .data_directory(data_dir_popup.clone())
                     .disable_drag_drop_handler()
                     .zoom_hotkeys_enabled(true)
-                    .initialization_script_for_all_frames(external_link_script)
+                    .initialization_script_for_all_frames(external_link_script_popup.clone())
                     .on_download(move |_wv, event| {
                         handle_download_event(&app_popup_dl, event, Some(&popup_label_dl))
                     })
@@ -954,15 +1251,15 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
                     .title("TabbedClient")
                     .on_navigation(move |u| {
                         let us = u.as_str();
-                        if let Some(forced) = extract_forced_external_url(us) {
-                            open_external_url(&app_popup_nav, &forced);
+                        if let Some((forced, in_bg)) = extract_forced_external_url(us) {
+                            open_external_url(&app_popup_nav, &forced, in_bg);
                             if let Some(pw) = app_popup_nav.get_webview_window(&popup_label_nav) {
                                 let _ = pw.close();
                             }
                             return false;
                         }
                         if is_external_link(&base_inner, us) {
-                            open_external_url(&app_popup_nav, us);
+                            open_external_url(&app_popup_nav, us, false);
                             if let Some(pw) = app_popup_nav.get_webview_window(&popup_label_nav) {
                                 let _ = pw.close();
                             }
@@ -972,8 +1269,8 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
                     })
                     .on_new_window(move |u, _| {
                         let us = u.as_str();
-                        if let Some(forced) = extract_forced_external_url(us) {
-                            open_external_url(&app_popup_nw, &forced);
+                        if let Some((forced, in_bg)) = extract_forced_external_url(us) {
+                            open_external_url(&app_popup_nw, &forced, in_bg);
                             return NewWindowResponse::Deny;
                         }
                         if !us.is_empty()
@@ -981,7 +1278,7 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
                             && !us.starts_with("javascript:")
                             && is_external_link(&base_inner_nw, us)
                         {
-                            open_external_url(&app_popup_nw, us);
+                            open_external_url(&app_popup_nw, us, false);
                             return NewWindowResponse::Deny;
                         }
                         NewWindowResponse::Allow

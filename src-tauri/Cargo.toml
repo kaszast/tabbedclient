@@ -1,6 +1,6 @@
 [package]
 name = "tabbedclient"
-version = "1.20.0"
+version = "1.21.0"
 description = "Zero-telemetry multi-tab web client with partition isolation"
 authors = ["TabbedClient Team"]
 edition = "2021"
@@ -15,3 +15,12 @@ serde_json = "1.0"
 tauri-plugin-single-instance = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }

@@ -24,7 +24,7 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         with open(tauri_conf, "r", encoding="utf-8") as f:
             cfg = json.load(f)
 
-        self.assertEqual(cfg.get("version"), "1.20.0")
+        self.assertEqual(cfg.get("version"), "1.21.0")
         bundle = cfg.get("bundle", {})
         self.assertIn("icons/icon.ico", bundle.get("icon", []))
         win_cfg = bundle.get("windows", {})
@@ -39,6 +39,8 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         self.assertIn("tauri-plugin-single-instance", cargo)
         self.assertIn("tauri-plugin-opener", cargo)
         self.assertIn("tauri-plugin-notification", cargo)
+        self.assertIn("windows-sys", cargo)
+        self.assertIn("raw-window-handle", cargo)
         self.assertTrue(os.path.isfile(os.path.join(self.project_root, "src-tauri", "build.rs")))
         caps_path = os.path.join(self.project_root, "src-tauri", "capabilities", "default.json")
         self.assertTrue(os.path.isfile(caps_path))
@@ -68,7 +70,78 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         self.assertIn("usercontent.google.com", rust_src)
         self.assertIn("REVEAL_DOWNLOAD_PATH", rust_src)
         self.assertIn("OPEN_DOWNLOAD_PATH", rust_src)
+        self.assertIn("build_external_link_script", rust_src)
+        self.assertIn("spawn_windows_url_no_activate", rust_src)
+        self.assertIn("restore_foreground_window_win32", rust_src)
+        self.assertIn("LockSetForegroundWindow", rust_src)
         self.assertIn('"EDIT_TAB"', rust_src)
+
+    def test_tauri_external_link_script_left_click_and_ctrl_background(self):
+        """Node VM-ben ellenőrzi a Windows WebView2 injektált szkriptjét bal és Ctrl+bal klikkre."""
+        import re
+        import subprocess
+        main_rs = os.path.join(self.project_root, "src-tauri", "src", "main.rs")
+        with open(main_rs, "r", encoding="utf-8") as f:
+            rust_src = f.read()
+        m = re.search(r'r#"\(function\(\)\{\{([\s\S]*?)\}\}\)\(\);"#', rust_src)
+        self.assertIsNotNone(m, "A build_external_link_script JS blokknak léteznie kell a main.rs-ben")
+        raw_js = "(function(){" + m.group(1) + "})();"
+        js_code = raw_js.replace("{{", "{").replace("}}", "}").replace("{base_url_json}", '"https://mail.google.com"')
+
+        node_script = """
+const assert = require('assert');
+const vm = require('vm');
+const opened = [];
+const listeners = {};
+const win = {
+  location: { href: 'https://mail.google.com/mail/u/0/#inbox', assign: () => {} },
+  open: (u) => { opened.push(u); return null; }
+};
+const doc = {
+  addEventListener: (type, fn) => { listeners[type] = listeners[type] || []; listeners[type].push(fn); }
+};
+const ctx = vm.createContext({ window: win, document: doc, URL, URLSearchParams, Date, encodeURIComponent, console });
+vm.runInContext(""" + json.dumps(js_code) + """, ctx);
+
+function fire(type, href, extra) {
+  let prevented = false, stopped = false;
+  const a = { href, getAttribute: (k) => k === 'href' ? href : null, hasAttribute: () => false };
+  const evt = Object.assign({
+    type,
+    button: 0,
+    ctrlKey: false,
+    metaKey: false,
+    target: { closest: () => a },
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => { stopped = true; }
+  }, extra || {});
+  (listeners[type] || []).forEach(fn => fn(evt));
+  return { prevented, stopped };
+}
+
+// 1. Sima bal klikk külső linkre -> bg=0
+const r1 = fire('click', 'https://example.com/cikk');
+assert.strictEqual(r1.prevented, true);
+assert.strictEqual(opened.pop(), 'https://tabbed-external-force.invalid/?bg=0&u=' + encodeURIComponent('https://example.com/cikk'));
+
+// 2. Ctrl+bal klikk -> bg=1 (háttérben)
+const r2 = fire('click', 'https://example.com/hatter', { ctrlKey: true });
+assert.strictEqual(r2.prevented, true);
+assert.strictEqual(opened.pop(), 'https://tabbed-external-force.invalid/?bg=1&u=' + encodeURIComponent('https://example.com/hatter'));
+
+// 3. Belső Gmail link sima bal klikk -> nem akadályozza
+const prevLen = opened.length;
+const r3 = fire('click', 'https://mail.google.com/mail/u/0/#sent');
+assert.strictEqual(r3.prevented, false);
+assert.strictEqual(opened.length, prevLen);
+
+// 4. Belső Gmail link Ctrl+bal klikk -> bg=1 külső megnyitás
+const r4 = fire('click', 'https://mail.google.com/mail/u/0/#sent', { ctrlKey: true });
+assert.strictEqual(r4.prevented, true);
+assert.strictEqual(opened.pop(), 'https://tabbed-external-force.invalid/?bg=1&u=' + encodeURIComponent('https://mail.google.com/mail/u/0/#sent'));
+"""
+        proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Node VM JS teszt hiba:\n{proc.stderr}\n{proc.stdout}")
 
     def test_windows_installer_kit_files_and_ci_workflow_exist(self):
         """Ellenőrzi a Windows telepítőkészlet fájljait, NSIS szkriptet és GitHub Actions workflow-t."""

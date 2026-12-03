@@ -115,3 +115,7 @@
   - [x] `sidebar.html`: kompakt `#download-notice` sáv (folyamatban/kész/hiba állapot, ismétlés-számláló, `Mappa` és `Megnyitás` gombok, összecsukott badge)
   - [x] `main.rs` + `Cargo.toml` + `capabilities/default.json`: `tauri-plugin-notification` bekötése, letöltési értesítés indításkor és befejezéskor, `REVEAL_DOWNLOAD_PATH` / `OPEN_DOWNLOAD_PATH` műveletek
   - [x] `tabbedclient.py`: egységes oldalsávos letöltés-visszajelzés és `xdg-open` műveletek, tesztek kibővítve és verzió 1.20-ra léptetve
+- [x] Windows külső link-megnyitás bal klikkel és háttérben Ctrl+bal klikkel (v1.21):
+  - [x] `main.rs`: `build_external_link_script` kiterjesztve minden frame-ben bal klikkes külső link-elkapásra és `window.open` burkolásra (`bg=0`/`bg=1`)
+  - [x] `main.rs` + `Cargo.toml`: `windows-sys` + `raw-window-handle` segítségével `LockSetForegroundWindow(LSFW_LOCK)`, `ShellExecuteExW(SW_SHOWNOACTIVATE)` és `AttachThreadInput` fókuszmegtartás `Ctrl+bal` / középső klikknél
+  - [x] Node VM és csomagolási tesztek kibővítve, verziószám 1.21-re léptetve, `npm test` + `npm run build:packages` futtatva
