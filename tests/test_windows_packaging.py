@@ -85,7 +85,7 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         main_rs = os.path.join(self.project_root, "src-tauri", "src", "main.rs")
         with open(main_rs, "r", encoding="utf-8") as f:
             rust_src = f.read()
-        m = re.search(r'r#"\(function\(\)\{\{([\s\S]*?)\}\}\)\(\);"#', rust_src)
+        m = re.search(r'r#+"\(function\(\)\{\{([\s\S]*?)\}\}\)\(\);"#+', rust_src)
         self.assertIsNotNone(m, "A build_external_link_script JS blokknak léteznie kell a main.rs-ben")
         raw_js = "(function(){" + m.group(1) + "})();"
         js_code = raw_js.replace("{{", "{").replace("}}", "}").replace("{base_url_json}", '"https://mail.google.com"')
@@ -152,7 +152,7 @@ assert.strictEqual(opened.pop(), 'https://tabbed-external-force.invalid/?bg=1&u=
         main_rs = os.path.join(self.project_root, "src-tauri", "src", "main.rs")
         with open(main_rs, "r", encoding="utf-8") as f:
             rust_src = f.read()
-        m = re.search(r'r#"\(function\(\)\{\{([\s\S]*?)\}\}\)\(\);"#', rust_src)
+        m = re.search(r'r#+"\(function\(\)\{\{([\s\S]*?)\}\}\)\(\);"#+', rust_src)
         self.assertIsNotNone(m)
         raw_js = "(function(){" + m.group(1) + "})();"
         js_code = raw_js.replace("{{", "{").replace("}}", "}")

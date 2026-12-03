@@ -733,7 +733,7 @@ fn extract_leading_bracket_number(trimmed: &str) -> Option<u32> {
             c.is_whitespace()
                 || matches!(
                     c,
-                    '*' | '•' | '·' | '\u{2022}' | '🔴' | '🔵' | '🟢' | '💬' | '🔔' | '📩'
+                    '*' | '•' | '·' | '🔴' | '🔵' | '🟢' | '💬' | '🔔' | '📩'
                 )
         });
     let (open, close) = if s.starts_with('(') {
@@ -1004,7 +1004,7 @@ fn handle_download_event<R: Runtime>(
 fn build_external_link_script(tab_base_url: &str) -> String {
     let base_url_json = serde_json::to_string(tab_base_url).unwrap_or_else(|_| "\"\"".to_string());
     format!(
-        r#"(function(){{
+        r###"(function(){{
   if (window.__tabbedExternalHooked) return;
   window.__tabbedExternalHooked = true;
   var TAB_BASE_URL = {base_url_json};
@@ -1569,7 +1569,7 @@ fn build_external_link_script(tab_base_url: &str) -> String {
       setInterval(__syncUnreadToTitle, 2500);
     }}
   }}
-}})();"#,
+}})();"###,
         base_url_json = base_url_json
     )
 }
