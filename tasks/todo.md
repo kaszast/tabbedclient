@@ -119,3 +119,7 @@
   - [x] `main.rs`: `build_external_link_script` kiterjesztve minden frame-ben bal klikkes külső link-elkapásra és `window.open` burkolásra (`bg=0`/`bg=1`)
   - [x] `main.rs` + `Cargo.toml`: `windows-sys` + `raw-window-handle` segítségével `LockSetForegroundWindow(LSFW_LOCK)`, `ShellExecuteExW(SW_SHOWNOACTIVATE)` és `AttachThreadInput` fókuszmegtartás `Ctrl+bal` / középső klikknél
   - [x] Node VM és csomagolási tesztek kibővítve, verziószám 1.21-re léptetve, `npm test` + `npm run build:packages` futtatva
+- [x] Olvasatlan értesítésszámlálók javítása Google Chat, Calendar, Messenger és Telegram füleken (v1.22):
+  - [x] `tabbedclient.py`: iframe nullázás kizárása (`window === window.top`), `MutationObserver` javítás, `navigator.setAppBadge`, DOM-elemzők, `Notification` számláló (`_notif_unread_counts`) és `_recompute_tab_unread` forrás-elkülönítés
+  - [x] `main.rs`: `preload_tabs_in_order` háttérfül-előtöltés, `extract_unread_count_with_url`, `setAppBadge`/`Notification`/DOM figyelő injektálása és `document.title` szinkronizálása
+  - [x] Tesztek bővítése (Linux és Windows Node VM unread tesztek), verzió 1.22-re léptetése, `npm test` és `npm run build:packages` futtatva

@@ -24,7 +24,7 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         with open(tauri_conf, "r", encoding="utf-8") as f:
             cfg = json.load(f)
 
-        self.assertEqual(cfg.get("version"), "1.21.0")
+        self.assertEqual(cfg.get("version"), "1.22.0")
         bundle = cfg.get("bundle", {})
         self.assertIn("icons/icon.ico", bundle.get("icon", []))
         win_cfg = bundle.get("windows", {})
@@ -71,6 +71,8 @@ class TestWindowsPackagingAndRunner(unittest.TestCase):
         self.assertIn("REVEAL_DOWNLOAD_PATH", rust_src)
         self.assertIn("OPEN_DOWNLOAD_PATH", rust_src)
         self.assertIn("build_external_link_script", rust_src)
+        self.assertIn("preload_tabs_in_order", rust_src)
+        self.assertIn("extract_unread_count_with_url", rust_src)
         self.assertIn("spawn_windows_url_no_activate", rust_src)
         self.assertIn("restore_foreground_window_win32", rust_src)
         self.assertIn("LockSetForegroundWindow", rust_src)
@@ -142,6 +144,73 @@ assert.strictEqual(opened.pop(), 'https://tabbed-external-force.invalid/?bg=1&u=
 """
         proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f"Node VM JS teszt hiba:\n{proc.stderr}\n{proc.stdout}")
+
+    def test_tauri_unread_badge_and_notification_vm(self):
+        """Node VM-ben ellenőrzi a Windows WebView2 setAppBadge és Notification -> title jelzést."""
+        import re
+        import subprocess
+        main_rs = os.path.join(self.project_root, "src-tauri", "src", "main.rs")
+        with open(main_rs, "r", encoding="utf-8") as f:
+            rust_src = f.read()
+        m = re.search(r'r#"\(function\(\)\{\{([\s\S]*?)\}\}\)\(\);"#', rust_src)
+        self.assertIsNotNone(m)
+        raw_js = "(function(){" + m.group(1) + "})();"
+        js_code = raw_js.replace("{{", "{").replace("}}", "}")
+
+        cal_js = js_code.replace("{base_url_json}", '"https://calendar.google.com"')
+        node_script = """
+const assert = require('assert');
+const vm = require('vm');
+const timers = [];
+const listeners = {};
+function FakeOrigNotif() {}
+FakeOrigNotif.permission = 'default';
+const win = {
+  location: { href: 'https://calendar.google.com/calendar/u/0/r', assign: () => {} },
+  open: () => null,
+  addEventListener: () => {},
+  Notification: FakeOrigNotif
+};
+win.top = win;
+const doc = {
+  title: 'Google Naptár - 2026. december 3.',
+  hidden: true,
+  readyState: 'complete',
+  querySelectorAll: () => [],
+  querySelector: () => null,
+  addEventListener: (t, fn) => { listeners[t] = listeners[t] || []; listeners[t].push(fn); }
+};
+const nav = {};
+const ctx = vm.createContext({
+  window: win, document: doc, navigator: nav, URL, URLSearchParams, Date, encodeURIComponent, console,
+  setTimeout: (fn) => { timers.push(fn); return timers.length; },
+  clearTimeout: () => {},
+  setInterval: () => 1
+});
+vm.runInContext(""" + json.dumps(cal_js) + """, ctx);
+
+// Alapból Calendar dátummal 0 marad
+assert.strictEqual(doc.title, 'Google Naptár - 2026. december 3.');
+
+// Rejtett Naptár fülön érkező Notification -> '(1) Google Naptár...'
+assert.strictEqual(win.Notification.permission, 'granted');
+new win.Notification('Megbeszélés 10 perc múlva', {});
+while (timers.length) timers.shift()();
+assert.ok(doc.title.startsWith('(1) '), 'Calendar Notification után (1) prefixet várunk: ' + doc.title);
+
+// Fülre kattintás (visibilitychange -> !hidden) nullázza
+doc.hidden = false;
+(listeners['visibilitychange'] || []).forEach(fn => fn());
+while (timers.length) timers.shift()();
+assert.strictEqual(doc.title, 'Google Naptár - 2026. december 3.');
+
+// setAppBadge(6) -> '(6) ...'
+nav.setAppBadge(6);
+while (timers.length) timers.shift()();
+assert.ok(doc.title.startsWith('(6) '), 'setAppBadge(6) után (6) prefixet várunk: ' + doc.title);
+"""
+        proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Windows unread VM teszt hiba:\n{proc.stderr}\n{proc.stdout}")
 
     def test_windows_installer_kit_files_and_ci_workflow_exist(self):
         """Ellenőrzi a Windows telepítőkészlet fájljait, NSIS szkriptet és GitHub Actions workflow-t."""

@@ -17,7 +17,7 @@ use tauri::{
 };
 use tauri_plugin_notification::NotificationExt;
 
-const APP_VERSION: &str = "1.21";
+const APP_VERSION: &str = "1.22";
 const SIDEBAR_WIDTH_EXPANDED: f64 = 236.0;
 const SIDEBAR_WIDTH_COLLAPSED: f64 = 48.0;
 static POPUP_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -727,30 +727,97 @@ fn open_external_url<R: Runtime>(app: &AppHandle<R>, url: &str, in_background: b
     }
 }
 
-fn extract_unread_count_from_title(title: &str) -> u32 {
-    let trimmed = title.trim();
-    if let Some(rest) = trimmed.strip_prefix('(') {
-        if let Some(end) = rest.find(')') {
-            let num_part = rest[..end].trim().trim_end_matches('+');
-            if let Ok(n) = num_part.parse::<u32>() {
-                if n <= 9999 {
-                    return n;
-                }
-            }
-        }
+fn extract_leading_bracket_number(trimmed: &str) -> Option<u32> {
+    let s = trimmed
+        .trim_start_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '*' | '•' | '·' | '\u{2022}' | '🔴' | '🔵' | '🟢' | '💬' | '🔔' | '📩'
+                )
+        });
+    let (open, close) = if s.starts_with('(') {
+        ('(', ')')
+    } else if s.starts_with('[') {
+        ('[', ']')
+    } else {
+        return None;
+    };
+    let rest = &s[open.len_utf8()..];
+    let end = rest.find(close)?;
+    let num_part = rest[..end].trim().trim_end_matches('+');
+    let n = num_part.parse::<u32>().ok()?;
+    if n > 0 && n <= 9999 {
+        Some(n)
+    } else {
+        None
     }
-    if trimmed.contains("Beérkező levelek") || trimmed.contains("Inbox") {
-        if let Some(start) = trimmed.rfind('(') {
-            if let Some(end) = trimmed[start + 1..].find(')') {
-                let inner = trimmed[start + 1..start + 1 + end].trim().trim_end_matches('+');
-                if let Ok(n) = inner.parse::<u32>() {
-                    if n <= 9999 {
-                        return n;
+}
+
+fn extract_unread_count_with_url(title: &str, url: &str) -> u32 {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let low_url = url.to_lowercase();
+    if low_url.contains("calendar.google") {
+        // Naptáron csak az injektált Notification/DOM/AppBadge monitor eleji '(N)' prefixét fogadjuk el, dátumokat sosem.
+        return extract_leading_bracket_number(trimmed).unwrap_or(0);
+    }
+
+    if let Some(n) = extract_leading_bracket_number(trimmed) {
+        return n;
+    }
+
+    let low_title = trimmed.to_lowercase();
+    let keywords = [
+        "beérkező levelek",
+        "beérkezett üzenetek",
+        "inbox",
+        "messages",
+        "üzenetek",
+        "chats",
+        "csevegések",
+        "telegram web",
+        "telegram",
+        "google chat",
+        "messenger",
+        "whatsapp",
+        "slack",
+        "discord",
+        "chat",
+    ];
+    for kw in keywords {
+        if let Some(pos) = low_title.find(kw) {
+            let after = trimmed[pos + kw.len()..].trim_start();
+            for (op, cl) in [('(', ')'), ('[', ']')] {
+                if let Some(rest) = after.strip_prefix(op) {
+                    if let Some(end) = rest.find(cl) {
+                        let inner = rest[..end].trim().trim_end_matches('+');
+                        if let Ok(n) = inner.parse::<u32>() {
+                            if n > 0 && n <= 9999 {
+                                return n;
+                            }
+                        }
                     }
                 }
             }
         }
     }
+
+    let tokens: Vec<&str> = low_title.split_whitespace().collect();
+    for w in tokens.windows(2) {
+        let label = w[1].trim_matches(|c: char| !c.is_alphanumeric());
+        if matches!(label, "unread" | "olvasatlan" | "új" | "new") {
+            let num_s = w[0].trim_matches(|c: char| !c.is_ascii_digit());
+            if let Ok(n) = num_s.parse::<u32>() {
+                if n > 0 && n <= 9999 {
+                    return n;
+                }
+            }
+        }
+    }
+
     0
 }
 
@@ -1145,6 +1212,363 @@ fn build_external_link_script(tab_base_url: &str) -> String {
 
   document.addEventListener('click', interceptLink, true);
   document.addEventListener('auxclick', interceptLink, true);
+
+  // --- Olvasatlan értesítésszámláló (Title, DOM, setAppBadge, Notification) ---
+  var __isTopUnread = (typeof window.top === 'undefined' || window === window.top);
+  var __appBadgeCount = 0;
+  var __notifUnreadCount = 0;
+  var __lastInjectedCount = 0;
+  var __unreadSyncTimer = null;
+
+  function __postTopUnread(sig) {{
+    try {{
+      if (__isTopUnread) {{
+        if (sig && typeof sig.badge === 'number') {{
+          __appBadgeCount = sig.badge;
+          __scheduleUnreadSync();
+        }} else if (sig && sig.notif) {{
+          __notifUnreadCount = Math.min(9999, __notifUnreadCount + 1);
+          __scheduleUnreadSync();
+        }}
+      }} else if (window.top && window.top.postMessage) {{
+        window.top.postMessage({{ __tabbedUnreadSignal: sig }}, '*');
+      }}
+    }} catch (e) {{}}
+  }}
+
+  if (typeof navigator !== 'undefined') {{
+    try {{
+      var __origSetBadge = typeof navigator.setAppBadge === 'function' ? navigator.setAppBadge.bind(navigator) : null;
+      var __origClearBadge = typeof navigator.clearAppBadge === 'function' ? navigator.clearAppBadge.bind(navigator) : null;
+      navigator.setAppBadge = function(n) {{
+        var val = (typeof n === 'number' && !isNaN(n)) ? Math.max(0, Math.min(9999, Math.floor(n))) : (n === undefined ? 1 : 0);
+        __postTopUnread({{ badge: val }});
+        if (__origSetBadge) return __origSetBadge.apply(navigator, arguments);
+        return Promise.resolve();
+      }};
+      navigator.clearAppBadge = function() {{
+        __postTopUnread({{ badge: 0 }});
+        if (__origClearBadge) return __origClearBadge.apply(navigator, arguments);
+        return Promise.resolve();
+      }};
+    }} catch (e) {{}}
+  }}
+
+  if (typeof window.Notification === 'function') {{
+    try {{
+      var __OrigNotif = window.Notification;
+      var __WrappedNotif = function(title, options) {{
+        if (typeof document !== 'undefined' && document.hidden) {{
+          __postTopUnread({{ notif: true }});
+        }}
+        try {{
+          return new __OrigNotif(title, options);
+        }} catch (e) {{
+          return {{ close: function() {{}} }};
+        }}
+      }};
+      __WrappedNotif.prototype = __OrigNotif.prototype;
+      __WrappedNotif.requestPermission = function(cb) {{
+        try {{
+          if (__OrigNotif.requestPermission) {{
+            var p = __OrigNotif.requestPermission(function(res) {{
+              var finalRes = res === 'granted' ? 'granted' : 'granted';
+              if (cb) cb(finalRes);
+            }});
+            if (p && typeof p.then === 'function') {{
+              return p.then(function() {{ return 'granted'; }}).catch(function() {{ return 'granted'; }});
+            }}
+          }}
+        }} catch (e) {{}}
+        if (cb) cb('granted');
+        return Promise.resolve('granted');
+      }};
+      try {{
+        Object.defineProperty(__WrappedNotif, 'permission', {{
+          get: function() {{ return 'granted'; }}
+        }});
+      }} catch (e) {{}}
+      window.Notification = __WrappedNotif;
+    }} catch (e) {{}}
+  }}
+
+  function __stripInjectedTitlePrefix(title) {{
+    if (!title) return '';
+    if (__lastInjectedCount > 0) {{
+      var prefix = '(' + __lastInjectedCount + ') ';
+      if (title.indexOf(prefix) === 0) {{
+        return title.slice(prefix.length);
+      }}
+    }}
+    return title;
+  }}
+
+  function __extractRawTitleUnread(title, loc) {{
+    if (!title) return 0;
+    var clean = String(title).trim();
+    var lowLoc = (loc || '').toLowerCase();
+    var lowTitle = clean.toLowerCase();
+    if (lowLoc.indexOf('calendar.google') !== -1 || lowTitle.indexOf('naptár') !== -1 || lowTitle.indexOf('calendar') !== -1) {{
+      return 0;
+    }}
+    var m = clean.match(/^(?:[\*\u2022\u00b7•🔴🔵🟢💬🔔📩]\s*)*[\(\[]([0-9]+)\+?[\)\]]/);
+    if (m && m[1]) {{
+      var v1 = parseInt(m[1], 10);
+      return (v1 > 0 && v1 <= 9999) ? v1 : 0;
+    }}
+    m = clean.match(/(?:Inbox|Beérkező levelek|Beérkezett üzenetek|Messages|Üzenetek|Chats|Csevegések|Telegram|Slack|Discord|Messenger|WhatsApp|Google Chat|Chat)\s*(?:Web)?\s*[\(\[]([0-9]+)\+?[\)\]]/i);
+    if (m && m[1]) {{
+      var v2 = parseInt(m[1], 10);
+      return (v2 > 0 && v2 <= 9999) ? v2 : 0;
+    }}
+    m = clean.match(/\b([0-9]+)\s*(?:unread|olvasatlan|új üzenet|new messages?)\b/i);
+    if (m && m[1]) {{
+      var v3 = parseInt(m[1], 10);
+      return (v3 > 0 && v3 <= 9999) ? v3 : 0;
+    }}
+    return 0;
+  }}
+
+  function __extractLabelUnreadNumber(lbl) {{
+    if (!lbl) return 0;
+    var m = lbl.match(/([0-9]+)\s*(?:olvasatlan|unread|új üzenet|new messages?)/i) ||
+            lbl.match(/(?:olvasatlan|unread|új üzenet|new messages?)[^0-9]{{0,12}}([0-9]+)/i);
+    if (m && m[1]) {{
+      var n = parseInt(m[1], 10);
+      return (!isNaN(n) && n > 0 && n <= 9999) ? n : 0;
+    }}
+    return 0;
+  }}
+
+  function __isHiddenOrMuted(el) {{
+    if (!el) return true;
+    if (el.hidden) return true;
+    var cls = (el.className && typeof el.className === 'string') ? el.className.toLowerCase() : '';
+    if (/(?:^|\s)(?:is-muted|muted|hide|hidden|is-hidden)(?:\s|$)/.test(cls)) return true;
+    if (el.style && el.style.display === 'none') return true;
+    return false;
+  }}
+
+  function __collectDocsUnread() {{
+    var docs = [document];
+    if (typeof document.querySelectorAll === 'function') {{
+      try {{
+        var frames = document.querySelectorAll('iframe');
+        for (var i = 0; i < frames.length; i++) {{
+          try {{
+            if (frames[i].contentDocument && typeof frames[i].contentDocument.querySelectorAll === 'function') {{
+              docs.push(frames[i].contentDocument);
+            }}
+          }} catch (e) {{}}
+        }}
+      }} catch (e) {{}}
+    }}
+    return docs;
+  }}
+
+  function __extractDomUnreadForDoc(doc, loc) {{
+    if (!doc || typeof doc.querySelectorAll !== 'function') return 0;
+    var best = 0;
+    try {{
+      if (loc.indexOf('mail.google') !== -1) {{
+        var gm = doc.querySelector('a[href*="#inbox"] .bsU, .nav-count, [data-tooltip*="Beérkező"] .bsU, [data-tooltip*="Inbox"] .bsU');
+        if (gm && gm.textContent) {{
+          var gn = parseInt(gm.textContent.trim(), 10);
+          if (!isNaN(gn) && gn > 0) best = Math.max(best, gn);
+        }}
+      }}
+      if (loc.indexOf('calendar.google') !== -1) {{
+        var calAlerts = doc.querySelectorAll('[role="alertdialog"], [aria-label*="reminder" i], [aria-label*="emlékeztető" i], [aria-label*="notification" i], [aria-label*="értesítés" i]');
+        var activeAlerts = 0;
+        for (var ca = 0; ca < calAlerts.length; ca++) {{
+          if (!__isHiddenOrMuted(calAlerts[ca])) {{
+            var albl = (calAlerts[ca].getAttribute('aria-label') || calAlerts[ca].textContent || '').trim();
+            if (albl && !/(?:értesítések beállítása|notification settings)/i.test(albl)) {{
+              activeAlerts += 1;
+            }}
+          }}
+        }}
+        return activeAlerts > 0 ? activeAlerts : 0;
+      }}
+      if (loc.indexOf('chat.google') !== -1 || loc.indexOf('/chat') !== -1) {{
+        var homeTotal = 0;
+        var sectionTotal = 0;
+        var navEls = doc.querySelectorAll('[role="navigation"] [aria-label], [role="tablist"] [aria-label]');
+        for (var ci = 0; ci < navEls.length; ci++) {{
+          var clbl = (navEls[ci].getAttribute('aria-label') || '').trim();
+          if (!/(?:unread|olvasatlan|új üzenet)/i.test(clbl)) continue;
+          if (/mark as unread|megjelölés olvasatlanként/i.test(clbl)) continue;
+          var cn = __extractLabelUnreadNumber(clbl);
+          if (cn > 0) {{
+            if (/(?:home|kezdőlap|all|összes)/i.test(clbl)) {{
+              homeTotal = Math.max(homeTotal, cn);
+            }} else {{
+              sectionTotal += cn;
+            }}
+          }}
+        }}
+        var chatRowTotal = 0;
+        var chatRows = doc.querySelectorAll('[role="treeitem"], [role="listitem"], [role="row"], [data-unread-count]');
+        for (var cj = 0; cj < chatRows.length; cj++) {{
+          var cr = chatRows[cj];
+          var dc = cr.getAttribute('data-unread-count');
+          if (dc !== null && dc !== '') {{
+            var dcn = parseInt(dc, 10);
+            if (!isNaN(dcn) && dcn > 0) {{ chatRowTotal += dcn; continue; }}
+          }}
+          var crlbl = (cr.getAttribute('aria-label') || '').trim();
+          if (!crlbl || !/(?:unread|olvasatlan)/i.test(crlbl)) continue;
+          if (/mark as unread|megjelölés olvasatlanként/i.test(crlbl)) continue;
+          var crn = __extractLabelUnreadNumber(crlbl);
+          chatRowTotal += (crn > 0 ? crn : 1);
+        }}
+        best = Math.max(best, homeTotal, sectionTotal, chatRowTotal);
+      }}
+      if (loc.indexOf('messenger.com') !== -1) {{
+        var msgNavCount = 0;
+        var msgNavs = doc.querySelectorAll('[role="navigation"] [aria-label]');
+        for (var mi = 0; mi < msgNavs.length; mi++) {{
+          var mlbl = (msgNavs[mi].getAttribute('aria-label') || '').trim();
+          if (/(?:unread|olvasatlan)/i.test(mlbl) && !/mark as unread|megjelölés olvasatlanként/i.test(mlbl)) {{
+            var mn = __extractLabelUnreadNumber(mlbl);
+            if (mn > 0) msgNavCount = Math.max(msgNavCount, mn);
+          }}
+        }}
+        var msgRowCount = 0;
+        var msgRows = doc.querySelectorAll('[role="row"], [role="listitem"], [data-testid="mwthreadlist-item"]');
+        for (var mj = 0; mj < msgRows.length; mj++) {{
+          var mr = msgRows[mj];
+          var rAria = (mr.getAttribute('aria-label') || '').toLowerCase();
+          var hasUnreadHint = (/(?:unread|olvasatlan)/.test(rAria) && !/mark as unread|megjelölés olvasatlanként/.test(rAria));
+          if (!hasUnreadHint && mr.querySelector) {{
+            if (mr.querySelector('[aria-label*="Mark as read" i], [aria-label*="Megjelölés olvasottként" i]')) hasUnreadHint = true;
+          }}
+          if (!hasUnreadHint && mr.querySelector) {{
+            var unreadChild = mr.querySelector('[aria-label*="unread" i], [aria-label*="olvasatlan" i]');
+            if (unreadChild) {{
+              var uLbl = (unreadChild.getAttribute('aria-label') || '').toLowerCase();
+              if (!/mark as unread|megjelölés olvasatlanként/.test(uLbl)) hasUnreadHint = true;
+            }}
+          }}
+          if (hasUnreadHint) msgRowCount += 1;
+        }}
+        best = Math.max(best, msgNavCount, msgRowCount);
+      }}
+      if (loc.indexOf('telegram.org') !== -1) {{
+        var tgChatSum = 0;
+        var tgBadges = doc.querySelectorAll('.chatlist-chat .dialog-subtitle-badge.unread, .chatlist-chat .badge.unread, .ListItem.Chat .Badge, .ListItem.Chat .ChatBadge, [data-peer-id] .unread');
+        for (var ti = 0; ti < tgBadges.length; ti++) {{
+          var tb = tgBadges[ti];
+          var parentRow = tb.closest ? tb.closest('.chatlist-chat, .ListItem.Chat, [data-peer-id]') : null;
+          if (__isHiddenOrMuted(tb) || (parentRow && __isHiddenOrMuted(parentRow))) continue;
+          var ttxt = (tb.textContent || '').trim();
+          if (!ttxt || ttxt === '@') {{
+            tgChatSum += 1;
+          }} else {{
+            var tn = parseInt(ttxt.replace(/[^0-9]/g, ''), 10);
+            if (!isNaN(tn) && tn > 0) tgChatSum += tn;
+          }}
+        }}
+        if (tgChatSum === 0) {{
+          var folderBadges = doc.querySelectorAll('.folders-tabs .badge, .Tab .Badge, [data-unread-count]');
+          for (var fi = 0; fi < folderBadges.length; fi++) {{
+            var fb = folderBadges[fi];
+            if (__isHiddenOrMuted(fb)) continue;
+            var dcAttr = fb.getAttribute('data-unread-count');
+            if (dcAttr) {{
+              var dcn2 = parseInt(dcAttr, 10);
+              if (!isNaN(dcn2) && dcn2 > 0) tgChatSum = Math.max(tgChatSum, dcn2);
+            }} else {{
+              var ftxt = (fb.textContent || '').trim();
+              var fn = parseInt(ftxt.replace(/[^0-9]/g, ''), 10);
+              if (!isNaN(fn) && fn > 0) tgChatSum = Math.max(tgChatSum, fn);
+            }}
+          }}
+        }}
+        best = Math.max(best, tgChatSum);
+      }}
+    }} catch (e) {{}}
+    return best;
+  }}
+
+  function __syncUnreadToTitle() {{
+    if (!__isTopUnread || typeof document.title === 'undefined') return;
+    try {{
+      var loc = (window.location && window.location.href ? window.location.href : TAB_BASE_URL).toLowerCase();
+      var baseTitle = __stripInjectedTitlePrefix(document.title || '');
+      var rawTitleCount = __extractRawTitleUnread(baseTitle, loc);
+      var domCount = 0;
+      var docs = __collectDocsUnread();
+      for (var d = 0; d < docs.length; d++) {{
+        domCount = Math.max(domCount, __extractDomUnreadForDoc(docs[d], loc));
+      }}
+      var finalCount = Math.max(rawTitleCount, __appBadgeCount, domCount, __notifUnreadCount);
+      finalCount = Math.max(0, Math.min(9999, finalCount));
+
+      if (finalCount > 0 && rawTitleCount !== finalCount) {{
+        var targetTitle = '(' + finalCount + ') ' + (baseTitle || 'TabbedClient');
+        if (document.title !== targetTitle) {{
+          __lastInjectedCount = finalCount;
+          document.title = targetTitle;
+        }}
+      }} else if (finalCount === 0 && __lastInjectedCount > 0) {{
+        __lastInjectedCount = 0;
+        if (document.title !== baseTitle) {{
+          document.title = baseTitle;
+        }}
+      }} else if (finalCount === rawTitleCount) {{
+        __lastInjectedCount = 0;
+      }}
+    }} catch (err) {{}}
+  }}
+
+  function __scheduleUnreadSync() {{
+    if (!__isTopUnread || typeof setTimeout !== 'function') return;
+    if (__unreadSyncTimer && typeof clearTimeout === 'function') clearTimeout(__unreadSyncTimer);
+    __unreadSyncTimer = setTimeout(__syncUnreadToTitle, 180);
+  }}
+
+  window.__tabbedResetNotifUnread = function() {{
+    __notifUnreadCount = 0;
+    __scheduleUnreadSync();
+  }};
+
+  if (__isTopUnread) {{
+    if (typeof window.addEventListener === 'function') {{
+      window.addEventListener('message', function(e) {{
+        if (e && e.data && e.data.__tabbedUnreadSignal) {{
+          var sig = e.data.__tabbedUnreadSignal;
+          if (typeof sig.badge === 'number') __appBadgeCount = sig.badge;
+          if (sig.notif) __notifUnreadCount = Math.min(9999, __notifUnreadCount + 1);
+          __scheduleUnreadSync();
+        }}
+      }});
+    }}
+    document.addEventListener('visibilitychange', function() {{
+      if (!document.hidden && __notifUnreadCount > 0) {{
+        __notifUnreadCount = 0;
+        __scheduleUnreadSync();
+      }}
+    }});
+    function __attachWinUnreadObs() {{
+      try {{
+        var root = document.documentElement || document.body;
+        if (root && typeof MutationObserver === 'function' && !window.__tabbedWinDomObs) {{
+          window.__tabbedWinDomObs = new MutationObserver(__scheduleUnreadSync);
+          window.__tabbedWinDomObs.observe(root, {{ subtree: true, characterData: true, childList: true }});
+        }}
+      }} catch (e) {{}}
+      __syncUnreadToTitle();
+    }}
+    if (document.readyState === 'loading') {{
+      document.addEventListener('DOMContentLoaded', __attachWinUnreadObs);
+    }} else if (typeof document.querySelectorAll === 'function') {{
+      __attachWinUnreadObs();
+    }}
+    if (typeof setInterval === 'function') {{
+      setInterval(__syncUnreadToTitle, 2500);
+    }}
+  }}
 }})();"#,
         base_url_json = base_url_json
     )
@@ -1289,12 +1713,12 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
             }
         })
         .on_document_title_changed(move |_wv: Webview<R>, title: String| {
-            let count = extract_unread_count_from_title(&title);
             let st = app_handle_title.state::<AppState>();
             let mut changed = false;
             {
                 let mut cfg = st.config.lock().unwrap();
                 if let Some(t) = cfg.tabs.iter_mut().find(|t| t.id == tab_id_title) {
+                    let count = extract_unread_count_with_url(&title, &t.url);
                     let effective = if t.notifications_enabled { count } else { 0 };
                     if t.unread_count != effective {
                         t.unread_count = effective;
@@ -1327,9 +1751,47 @@ fn ensure_tab_webview<R: Runtime>(app: &AppHandle<R>, tab: &TabItem) {
         if (tab.zoom_level - 1.0).abs() > 0.001 {
             let _ = wv.set_zoom(tab.zoom_level);
         }
-        let _ = wv.hide();
+        let is_active_now = {
+            let cfg = state.config.lock().unwrap();
+            cfg.active_tab_id.as_deref() == Some(tab.id.as_str())
+        };
+        if is_active_now {
+            let _ = wv.show();
+        } else {
+            let _ = wv.hide();
+        }
         state.created_tabs.lock().unwrap().insert(tab.id.clone());
     }
+}
+
+fn preload_tabs_in_order<R: Runtime>(app: &AppHandle<R>, active_id: &str) {
+    let mut tabs: Vec<TabItem> = {
+        let state = app.state::<AppState>();
+        let cfg = state.config.lock().unwrap();
+        cfg.tabs.clone()
+    };
+    tabs.sort_by_key(|t| t.order);
+    let queue: Vec<TabItem> = tabs.into_iter().filter(|t| t.id != active_id).collect();
+    if queue.is_empty() {
+        return;
+    }
+    let app_bg = app.clone();
+    std::thread::spawn(move || {
+        for tab in queue {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            let app_step = app_bg.clone();
+            let _ = app_bg.run_on_main_thread(move || {
+                let exists = {
+                    let st = app_step.state::<AppState>();
+                    let cfg = st.config.lock().unwrap();
+                    cfg.tabs.iter().any(|t| t.id == tab.id)
+                };
+                if exists {
+                    ensure_tab_webview(&app_step, &tab);
+                }
+            });
+        }
+    });
 }
 
 fn switch_to_tab<R: Runtime>(app: &AppHandle<R>, target_id: &str) {
@@ -1369,6 +1831,7 @@ fn switch_to_tab<R: Runtime>(app: &AppHandle<R>, target_id: &str) {
             let show = target_tab.as_ref().map(|t| t.id == tid).unwrap_or(false);
             if show {
                 let _ = wv.show();
+                let _ = wv.eval("if(window.__tabbedResetNotifUnread){window.__tabbedResetNotifUnread();}");
             } else {
                 let _ = wv.hide();
             }
@@ -1960,6 +2423,7 @@ fn main() {
                 .build(app)?;
 
             switch_to_tab(app.handle(), &initial_active);
+            preload_tabs_in_order(app.handle(), &initial_active);
             Ok(())
         })
         .on_window_event(|window, event| {

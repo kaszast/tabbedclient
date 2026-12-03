@@ -104,7 +104,7 @@ try:
 except Exception:
     pass
 
-APP_VERSION = "1.21"
+APP_VERSION = "1.22"
 INSTANCE_SOCKET_NAME = "tabbedclient.sock"
 
 
@@ -333,12 +333,12 @@ def extract_unread_count(title: str, url: str = "") -> int:
     low_url = (url or "").lower()
     low_title = clean.lower()
 
-    # A Google Naptárnak nincs olvasatlan levél/üzenetszámlálója; a dátumokat (pl. '30') tilos számlálónak tekinteni
+    # A Google Naptárnak nincs cím-alapú üzenetszámlálója; a dátumokat (pl. '30') tilos számlálónak tekinteni
     if "calendar.google" in low_url or "naptár" in low_title or "calendar" in low_title:
         return 0
 
-    # 1. Cím legelején lévő zárójeles szám: pl. '(3) Gmail', '[2] Slack', '*(1) Chat', '(99+) WhatsApp'
-    m = re.match(r'^(?:\*\s*)?[\(\[]([0-9]+)\+?[\)\]]', clean)
+    # 1. Cím legelején lévő zárójeles szám (csillag, bullet vagy emoji után is): pl. '(3) Gmail', '• (2) Messenger'
+    m = re.match(r'^(?:[\*\u2022\u00b7•🔴🔵🟢💬🔔📩]\s*)*[\(\[]([0-9]+)\+?[\)\]]', clean)
     if m:
         try:
             val = int(m.group(1))
@@ -347,9 +347,9 @@ def extract_unread_count(title: str, url: str = "") -> int:
             pass
 
     # 2. Levelező/üzenetküldő mappa vagy szolgáltatás neve utáni zárójeles szám:
-    # Pl. 'Gmail — Beérkező levelek (12)', 'Beérkező levelek (3) - Gmail', 'Inbox (5) - Work Mail', 'Beérkezett üzenetek (2)'
+    # Pl. 'Gmail — Beérkező levelek (12)', 'Inbox (5) - Work Mail', 'Google Chat (2) - Dev'
     m = re.search(
-        r'(?:^|[\s—–\-])(?:Inbox|Beérkező levelek|Beérkezett üzenetek|Messages|Üzenetek|Chats|Csevegések)\s*[\(\[]([0-9]+)\+?[\)\]]',
+        r'(?:Inbox|Beérkező levelek|Beérkezett üzenetek|Messages|Üzenetek|Chats|Csevegések|Telegram|Slack|Discord|Messenger|WhatsApp|Google Chat|Chat)\s*(?:Web)?\s*[\(\[]([0-9]+)\+?[\)\]]',
         clean,
         re.IGNORECASE,
     )
@@ -360,17 +360,16 @@ def extract_unread_count(title: str, url: str = "") -> int:
         except ValueError:
             pass
 
-    # 3. Cím legvégén lévő csevegő-alkalmazás számláló:
-    # Pl. 'Telegram (5)', 'Telegram Web (2)', 'Slack (4)'
+    # 3. Explicit szóval jelölt olvasatlan számláló: pl. 'Chat • 3 unread', '2 új üzenet'
     m = re.search(
-        r'(?:Telegram|Slack|Discord|Messenger|WhatsApp|Chat)\s*(?:Web)?\s*[\(\[]([0-9]+)\+?[\)\]]$',
+        r'\b([0-9]+)\s*(?:unread|olvasatlan|új üzenet|new messages?)\b',
         clean,
         re.IGNORECASE,
     )
     if m:
         try:
             val = int(m.group(1))
-            return val if 0 < val <= 999 else 0
+            return val if 0 < val <= 9999 else 0
         except ValueError:
             pass
 
@@ -745,6 +744,9 @@ class TabbedClientWindow(Gtk.Window):
         self.contexts = {}
         self.webviews = {}
         self.tab_webviews = {}
+        self._title_unread_counts = {}
+        self._dom_unread_counts = {}
+        self._notif_unread_counts = {}
         self.previous_tab_id = None
         self.current_welcome_view = "dashboard"
         self.editing_tab_id = None
@@ -1342,6 +1344,8 @@ class TabbedClientWindow(Gtk.Window):
 
         is_active = (self.config.get("activeTabId") == tab_id and self.is_visible())
         if not is_active:
+            self._notif_unread_counts[tab_id] = min(9999, self._notif_unread_counts.get(tab_id, 0) + 1)
+            self._recompute_tab_unread(tab_id)
             if Notify and Notify.is_initted():
                 try:
                     notif = Notify.Notification.new(f"[{tab_name}] {title}", body, "dialog-information")
@@ -1350,18 +1354,32 @@ class TabbedClientWindow(Gtk.Window):
                     print(f"[Notify Error] {err}", file=sys.stderr)
         return True
 
+    def _recompute_tab_unread(self, tab_id: str):
+        tab = next((t for t in self.config.get("tabs", []) if t.get("id") == tab_id), None)
+        if not tab:
+            return
+        if tab.get("notificationsEnabled", True) is False:
+            effective = 0
+        else:
+            effective = max(
+                self._title_unread_counts.get(tab_id, 0),
+                self._dom_unread_counts.get(tab_id, 0),
+                self._notif_unread_counts.get(tab_id, 0),
+            )
+        if tab.get("unreadCount", 0) != effective:
+            tab["unreadCount"] = effective
+            save_config(self.config)
+            self.sync_all_views()
+
     def _on_tab_title_changed(self, webview, param, tab_id: str):
         new_title = webview.get_title() or ""
         tab = next((t for t in self.config.get("tabs", []) if t.get("id") == tab_id), None)
         if not tab:
             return
 
-        # Olvasatlan számláló kinyerése a címből megbízható szabályokkal
         count = extract_unread_count(new_title, tab.get("url", ""))
-        if tab.get("unreadCount", 0) != count:
-            tab["unreadCount"] = count
-            save_config(self.config)
-            self.sync_all_views()
+        self._title_unread_counts[tab_id] = count
+        self._recompute_tab_unread(tab_id)
 
     def _on_unread_message(self, user_content_manager, js_result, tab_id: str):
         try:
@@ -1376,11 +1394,8 @@ class TabbedClientWindow(Gtk.Window):
             return
 
         count = max(0, min(count, 9999))
-        tab = next((t for t in self.config.get("tabs", []) if t.get("id") == tab_id), None)
-        if tab and tab.get("unreadCount", 0) != count:
-            tab["unreadCount"] = count
-            save_config(self.config)
-            self.sync_all_views()
+        self._dom_unread_counts[tab_id] = count
+        self._recompute_tab_unread(tab_id)
 
     def open_external_uri(self, uri: str, in_background: bool = False):
         if not uri:
@@ -2418,131 +2433,375 @@ class TabbedClientWindow(Gtk.Window):
             ucm.register_script_message_handler("tabbedclient_unread")
             ucm.connect("script-message-received::tabbedclient_unread", lambda mgr, res: self._on_unread_message(mgr, res, tab_id))
 
-            bg_and_dnd_script = (
-                "(function() {"
-                "  if (window.__tabbedclient_helpers_installed) return;"
-                "  window.__tabbedclient_helpers_installed = true;"
-                "  function __syncUnreadCount() {"
-                "    try {"
-                "      var count = 0;"
-                "      var loc = (window.location.href || '').toLowerCase();"
-                "      if (loc.indexOf('calendar.google') !== -1) {"
-                "        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tabbedclient_unread) {"
-                "          window.webkit.messageHandlers.tabbedclient_unread.postMessage(0);"
-                "        }"
-                "        return;"
-                "      }"
-                "      var title = document.title || '';"
-                "      var m = title.match(/^(?:\\*\\s*)?[\\(\\[]([0-9]+)\\+?[\\)\\]]/) ||"
-                "              title.match(/(?:Inbox|Beérkező levelek|Beérkezett üzenetek|Messages|Üzenetek|Chats|Csevegések)\\s*[\\(\\[]([0-9]+)\\+?[\\)\\]]/i) ||"
-                "              title.match(/(?:Telegram|Slack|Discord|Messenger|WhatsApp|Chat)\\s*(?:Web)?\\s*[\\(\\[]([0-9]+)\\+?[\\)\\]]$/i);"
-                "      if (m && m[1]) {"
-                "        count = parseInt(m[1], 10) || 0;"
-                "      } else if (loc.indexOf('mail.google') !== -1) {"
-                "        var el = document.querySelector('a[href*=\"#inbox\"] .bsU, .nav-count');"
-                "        if (el && el.textContent) {"
-                "          var domNum = parseInt(el.textContent.trim(), 10);"
-                "          if (!isNaN(domNum) && domNum >= 0) {"
-                "            count = domNum;"
-                "          }"
-                "        }"
-                "      }"
-                "      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tabbedclient_unread) {"
-                "        window.webkit.messageHandlers.tabbedclient_unread.postMessage(count);"
-                "      }"
-                "    } catch(err) {}"
-                "  }"
-                "  var __titleEl = document.querySelector('title');"
-                "  if (__titleEl) {"
-                "    try {"
-                "      var __obs = new MutationObserver(__syncUnreadCount);"
-                "      __obs.observe(__titleEl, { subtree: true, characterData: true, childList: true });"
-                "    } catch(e) {}"
-                "  }"
-                "  document.addEventListener('DOMContentLoaded', __syncUnreadCount);"
-                "  setInterval(__syncUnreadCount, 4000);"
-                "  document.addEventListener('click', function(e) {"
-                "    var isCtrlOrMiddle = (e.ctrlKey || e.metaKey || e.button === 1);"
-                "    if (!isCtrlOrMiddle || e.button === 2) return;"
-                "    var a = e.target.closest('a');"
-                "    if (a && a.href && !a.href.startsWith('javascript:') && !a.href.startsWith('about:')) {"
-                "      e.preventDefault();"
-                "      e.stopPropagation();"
-                "      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tabbedclient_bg_link) {"
-                "        window.webkit.messageHandlers.tabbedclient_bg_link.postMessage(a.href);"
-                "      }"
-                "    }"
-                "  }, true);"
-                "  ['dragenter', 'dragover'].forEach(function(evtName) {"
-                "    document.addEventListener(evtName, function(e) {"
-                "      if (e.dataTransfer) {"
-                "        var types = e.dataTransfer.types;"
-                "        if (types && (types.includes('Files') || types.includes('text/uri-list') || types.includes('application/x-moz-file'))) {"
-                "          e.preventDefault();"
-                "          e.dataTransfer.dropEffect = 'copy';"
-                "        }"
-                "      }"
-                "    }, false);"
-                "  });"
-                "  document.addEventListener('drop', function(e) {"
-                "    if (e.dataTransfer) {"
-                "      var types = e.dataTransfer.types;"
-                "      if (types && (types.includes('Files') || types.includes('text/uri-list') || types.includes('application/x-moz-file'))) {"
-                "        if (!e.defaultPrevented) {"
-                "          e.preventDefault();"
-                "        }"
-                "      }"
-                "    }"
-                "  }, false);"
-                "  document.addEventListener('click', function(e) {"
-                "    var a = e.target.closest('a');"
-                "    if (!a) return;"
-                "    var href = a.getAttribute('href') || a.href || '';"
-                "    var hasDownload = a.hasAttribute('download');"
-                "    var isBlobOrData = href.startsWith('blob:') || href.startsWith('data:');"
-                "    if (hasDownload || isBlobOrData) {"
-                "      var filename = a.getAttribute('download') || a.download || '';"
-                "      if (!filename && isBlobOrData) { filename = 'letoltes'; }"
-                "      if (href.startsWith('blob:')) {"
-                "        e.preventDefault();"
-                "        e.stopPropagation();"
-                "        fetch(href)"
-                "          .then(function(res) {"
-                "            var ct = res.headers.get('content-type') || '';"
-                "            return res.blob().then(function(b) { return { blob: b, contentType: ct }; });"
-                "          })"
-                "          .then(function(info) {"
-                "            var reader = new FileReader();"
-                "            reader.onloadend = function() {"
-                "              if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tabbedclient_blob_download) {"
-                "                window.webkit.messageHandlers.tabbedclient_blob_download.postMessage(JSON.stringify({"
-                "                  filename: filename,"
-                "                  dataUrl: reader.result,"
-                "                  mimeType: info.contentType"
-                "                }));"
-                "              }"
-                "            };"
-                "            reader.readAsDataURL(info.blob);"
-                "          })"
-                "          .catch(function(err) {"
-                "            console.error('[TabbedClient Blob Download Warning]', err);"
-                "          });"
-                "        return;"
-                "      } else if (href.startsWith('data:')) {"
-                "        e.preventDefault();"
-                "        e.stopPropagation();"
-                "        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tabbedclient_blob_download) {"
-                "          window.webkit.messageHandlers.tabbedclient_blob_download.postMessage(JSON.stringify({"
-                "            filename: filename,"
-                "            dataUrl: href"
-                "          }));"
-                "        }"
-                "        return;"
-                "      }"
-                "    }"
-                "  }, true);"
-                "})();"
-            )
+            bg_and_dnd_script = r"""(function() {
+  if (window.__tabbedclient_helpers_installed) return;
+  window.__tabbedclient_helpers_installed = true;
+  var __isTop = (window === window.top);
+  var __appBadgeCount = 0;
+  var __notifCount = 0;
+  var __syncTimer = null;
+
+  function __postTopSignal(payload) {
+    try {
+      if (__isTop) {
+        if (payload && typeof payload.badge === 'number') {
+          __appBadgeCount = payload.badge;
+          __scheduleUnreadSync();
+        } else if (payload && payload.notif) {
+          __notifCount = Math.min(9999, __notifCount + 1);
+          __scheduleUnreadSync();
+        }
+      } else if (window.top && window.top.postMessage) {
+        window.top.postMessage({ __tabbedUnreadSignal: payload }, '*');
+      }
+    } catch (e) {}
+  }
+
+  if (typeof navigator !== 'undefined') {
+    try {
+      var origSetBadge = typeof navigator.setAppBadge === 'function' ? navigator.setAppBadge.bind(navigator) : null;
+      var origClearBadge = typeof navigator.clearAppBadge === 'function' ? navigator.clearAppBadge.bind(navigator) : null;
+      navigator.setAppBadge = function(n) {
+        var val = (typeof n === 'number' && !isNaN(n)) ? Math.max(0, Math.min(9999, Math.floor(n))) : (n === undefined ? 1 : 0);
+        __postTopSignal({ badge: val });
+        if (origSetBadge) return origSetBadge.apply(navigator, arguments);
+        return Promise.resolve();
+      };
+      navigator.clearAppBadge = function() {
+        __postTopSignal({ badge: 0 });
+        if (origClearBadge) return origClearBadge.apply(navigator, arguments);
+        return Promise.resolve();
+      };
+    } catch (e) {}
+  }
+
+  function __extractTitleUnread(title, loc) {
+    if (!title) return 0;
+    var clean = String(title).trim();
+    var lowLoc = (loc || '').toLowerCase();
+    var lowTitle = clean.toLowerCase();
+    if (lowLoc.indexOf('calendar.google') !== -1 || lowTitle.indexOf('naptár') !== -1 || lowTitle.indexOf('calendar') !== -1) {
+      return 0;
+    }
+    var m = clean.match(/^(?:[\*\u2022\u00b7•🔴🔵🟢💬🔔📩]\s*)*[\(\[]([0-9]+)\+?[\)\]]/);
+    if (m && m[1]) {
+      var v1 = parseInt(m[1], 10);
+      return (v1 > 0 && v1 <= 9999) ? v1 : 0;
+    }
+    m = clean.match(/(?:Inbox|Beérkező levelek|Beérkezett üzenetek|Messages|Üzenetek|Chats|Csevegések|Telegram|Slack|Discord|Messenger|WhatsApp|Google Chat|Chat)\s*(?:Web)?\s*[\(\[]([0-9]+)\+?[\)\]]/i);
+    if (m && m[1]) {
+      var v2 = parseInt(m[1], 10);
+      return (v2 > 0 && v2 <= 9999) ? v2 : 0;
+    }
+    m = clean.match(/\b([0-9]+)\s*(?:unread|olvasatlan|új üzenet|new messages?)\b/i);
+    if (m && m[1]) {
+      var v3 = parseInt(m[1], 10);
+      return (v3 > 0 && v3 <= 9999) ? v3 : 0;
+    }
+    return 0;
+  }
+
+  function __extractLabelUnreadNumber(lbl) {
+    if (!lbl) return 0;
+    var m = lbl.match(/([0-9]+)\s*(?:olvasatlan|unread|új üzenet|new messages?)/i) ||
+            lbl.match(/(?:olvasatlan|unread|új üzenet|new messages?)[^0-9]{0,12}([0-9]+)/i);
+    if (m && m[1]) {
+      var n = parseInt(m[1], 10);
+      return (!isNaN(n) && n > 0 && n <= 9999) ? n : 0;
+    }
+    return 0;
+  }
+
+  function __collectDocs() {
+    var docs = [document];
+    try {
+      var frames = document.querySelectorAll('iframe');
+      for (var i = 0; i < frames.length; i++) {
+        try {
+          if (frames[i].contentDocument) docs.push(frames[i].contentDocument);
+        } catch (e) {}
+      }
+    } catch (e) {}
+    return docs;
+  }
+
+  function __isHiddenOrMuted(el) {
+    if (!el) return true;
+    if (el.hidden) return true;
+    var cls = (el.className && typeof el.className === 'string') ? el.className.toLowerCase() : '';
+    if (/(?:^|\s)(?:is-muted|muted|hide|hidden|is-hidden)(?:\s|$)/.test(cls)) return true;
+    if (el.style && el.style.display === 'none') return true;
+    return false;
+  }
+
+  function __extractDomUnreadForDoc(doc, loc) {
+    var best = 0;
+    try {
+      if (loc.indexOf('mail.google') !== -1) {
+        var gm = doc.querySelector('a[href*="#inbox"] .bsU, .nav-count, [data-tooltip*="Beérkező"] .bsU, [data-tooltip*="Inbox"] .bsU');
+        if (gm && gm.textContent) {
+          var gn = parseInt(gm.textContent.trim(), 10);
+          if (!isNaN(gn) && gn > 0) best = Math.max(best, gn);
+        }
+      }
+
+      if (loc.indexOf('calendar.google') !== -1) {
+        var calAlerts = doc.querySelectorAll('[role="alertdialog"], [aria-label*="reminder" i], [aria-label*="emlékeztető" i], [aria-label*="notification" i], [aria-label*="értesítés" i]');
+        var activeAlerts = 0;
+        for (var ca = 0; ca < calAlerts.length; ca++) {
+          if (!__isHiddenOrMuted(calAlerts[ca])) {
+            var albl = (calAlerts[ca].getAttribute('aria-label') || calAlerts[ca].textContent || '').trim();
+            if (albl && !/(?:értesítések beállítása|notification settings)/i.test(albl)) {
+              activeAlerts += 1;
+            }
+          }
+        }
+        return activeAlerts > 0 ? activeAlerts : 0;
+      }
+
+      if (loc.indexOf('chat.google') !== -1 || loc.indexOf('/chat') !== -1) {
+        var homeTotal = 0;
+        var sectionTotal = 0;
+        var navEls = doc.querySelectorAll('[role="navigation"] [aria-label], [role="tablist"] [aria-label]');
+        for (var ci = 0; ci < navEls.length; ci++) {
+          var clbl = (navEls[ci].getAttribute('aria-label') || '').trim();
+          if (!/(?:unread|olvasatlan|új üzenet)/i.test(clbl)) continue;
+          if (/mark as unread|megjelölés olvasatlanként/i.test(clbl)) continue;
+          var cn = __extractLabelUnreadNumber(clbl);
+          if (cn > 0) {
+            if (/(?:home|kezdőlap|all|összes)/i.test(clbl)) {
+              homeTotal = Math.max(homeTotal, cn);
+            } else {
+              sectionTotal += cn;
+            }
+          }
+        }
+        var chatRowTotal = 0;
+        var chatRows = doc.querySelectorAll('[role="treeitem"], [role="listitem"], [role="row"], [data-unread-count]');
+        for (var cj = 0; cj < chatRows.length; cj++) {
+          var cr = chatRows[cj];
+          var dc = cr.getAttribute('data-unread-count');
+          if (dc !== null && dc !== '') {
+            var dcn = parseInt(dc, 10);
+            if (!isNaN(dcn) && dcn > 0) { chatRowTotal += dcn; continue; }
+          }
+          var crlbl = (cr.getAttribute('aria-label') || '').trim();
+          if (!crlbl || !/(?:unread|olvasatlan)/i.test(crlbl)) continue;
+          if (/mark as unread|megjelölés olvasatlanként/i.test(crlbl)) continue;
+          var crn = __extractLabelUnreadNumber(crlbl);
+          chatRowTotal += (crn > 0 ? crn : 1);
+        }
+        best = Math.max(best, homeTotal, sectionTotal, chatRowTotal);
+      }
+
+      if (loc.indexOf('messenger.com') !== -1) {
+        var msgNavCount = 0;
+        var msgNavs = doc.querySelectorAll('[role="navigation"] [aria-label]');
+        for (var mi = 0; mi < msgNavs.length; mi++) {
+          var mlbl = (msgNavs[mi].getAttribute('aria-label') || '').trim();
+          if (/(?:unread|olvasatlan)/i.test(mlbl) && !/mark as unread|megjelölés olvasatlanként/i.test(mlbl)) {
+            var mn = __extractLabelUnreadNumber(mlbl);
+            if (mn > 0) msgNavCount = Math.max(msgNavCount, mn);
+          }
+        }
+        var msgRowCount = 0;
+        var msgRows = doc.querySelectorAll('[role="row"], [role="listitem"], [data-testid="mwthreadlist-item"]');
+        for (var mj = 0; mj < msgRows.length; mj++) {
+          var mr = msgRows[mj];
+          var rAria = (mr.getAttribute('aria-label') || '').toLowerCase();
+          var hasUnreadHint = (/(?:unread|olvasatlan)/.test(rAria) && !/mark as unread|megjelölés olvasatlanként/.test(rAria));
+          if (!hasUnreadHint) {
+            var markReadBtn = mr.querySelector('[aria-label*="Mark as read" i], [aria-label*="Megjelölés olvasottként" i]');
+            if (markReadBtn) hasUnreadHint = true;
+          }
+          if (!hasUnreadHint) {
+            var unreadChild = mr.querySelector('[aria-label*="unread" i], [aria-label*="olvasatlan" i]');
+            if (unreadChild) {
+              var uLbl = (unreadChild.getAttribute('aria-label') || '').toLowerCase();
+              if (!/mark as unread|megjelölés olvasatlanként/.test(uLbl)) hasUnreadHint = true;
+            }
+          }
+          if (hasUnreadHint) msgRowCount += 1;
+        }
+        best = Math.max(best, msgNavCount, msgRowCount);
+      }
+
+      if (loc.indexOf('telegram.org') !== -1) {
+        var tgChatSum = 0;
+        var tgBadges = doc.querySelectorAll('.chatlist-chat .dialog-subtitle-badge.unread, .chatlist-chat .badge.unread, .ListItem.Chat .Badge, .ListItem.Chat .ChatBadge, [data-peer-id] .unread');
+        for (var ti = 0; ti < tgBadges.length; ti++) {
+          var tb = tgBadges[ti];
+          var parentRow = tb.closest ? tb.closest('.chatlist-chat, .ListItem.Chat, [data-peer-id]') : null;
+          if (__isHiddenOrMuted(tb) || (parentRow && __isHiddenOrMuted(parentRow))) continue;
+          var ttxt = (tb.textContent || '').trim();
+          if (!ttxt) {
+            tgChatSum += 1;
+          } else if (ttxt === '@') {
+            tgChatSum += 1;
+          } else {
+            var tn = parseInt(ttxt.replace(/[^0-9]/g, ''), 10);
+            if (!isNaN(tn) && tn > 0) tgChatSum += tn;
+          }
+        }
+        if (tgChatSum === 0) {
+          var folderBadges = doc.querySelectorAll('.folders-tabs .badge, .Tab .Badge, [data-unread-count]');
+          for (var fi = 0; fi < folderBadges.length; fi++) {
+            var fb = folderBadges[fi];
+            if (__isHiddenOrMuted(fb)) continue;
+            var dcAttr = fb.getAttribute('data-unread-count');
+            if (dcAttr) {
+              var dcn2 = parseInt(dcAttr, 10);
+              if (!isNaN(dcn2) && dcn2 > 0) tgChatSum = Math.max(tgChatSum, dcn2);
+            } else {
+              var ftxt = (fb.textContent || '').trim();
+              var fn = parseInt(ftxt.replace(/[^0-9]/g, ''), 10);
+              if (!isNaN(fn) && fn > 0) tgChatSum = Math.max(tgChatSum, fn);
+            }
+          }
+        }
+        best = Math.max(best, tgChatSum);
+      }
+    } catch (e) {}
+    return best;
+  }
+
+  function __syncUnreadCount() {
+    if (!__isTop) return;
+    try {
+      var loc = (window.location.href || '').toLowerCase();
+      var titleCount = __extractTitleUnread(document.title || '', loc);
+      var domCount = 0;
+      var docs = __collectDocs();
+      for (var d = 0; d < docs.length; d++) {
+        domCount = Math.max(domCount, __extractDomUnreadForDoc(docs[d], loc));
+      }
+      var count = Math.max(titleCount, __appBadgeCount, domCount, __notifCount);
+      count = Math.max(0, Math.min(9999, count));
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tabbedclient_unread) {
+        window.webkit.messageHandlers.tabbedclient_unread.postMessage(count);
+      }
+    } catch (err) {}
+  }
+
+  function __scheduleUnreadSync() {
+    if (!__isTop) return;
+    if (__syncTimer) clearTimeout(__syncTimer);
+    __syncTimer = setTimeout(__syncUnreadCount, 180);
+  }
+
+  window.__tabbedSyncUnread = __syncUnreadCount;
+  window.__tabbedResetNotifUnread = function() {
+    __notifCount = 0;
+    __scheduleUnreadSync();
+  };
+
+  if (__isTop) {
+    window.addEventListener('message', function(e) {
+      if (e && e.data && e.data.__tabbedUnreadSignal) {
+        var sig = e.data.__tabbedUnreadSignal;
+        if (typeof sig.badge === 'number') __appBadgeCount = sig.badge;
+        if (sig.notif) __notifCount = Math.min(9999, __notifCount + 1);
+        __scheduleUnreadSync();
+      }
+    });
+    function __attachUnreadObservers() {
+      try {
+        var root = document.documentElement || document.body;
+        if (root && !window.__tabbedDomObs) {
+          window.__tabbedDomObs = new MutationObserver(__scheduleUnreadSync);
+          window.__tabbedDomObs.observe(root, { subtree: true, characterData: true, childList: true });
+        }
+      } catch (e) {}
+      __syncUnreadCount();
+    }
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', __attachUnreadObservers);
+    } else {
+      __attachUnreadObservers();
+    }
+    setInterval(__syncUnreadCount, 2500);
+  }
+  document.addEventListener('click', function(e) {
+    var isCtrlOrMiddle = (e.ctrlKey || e.metaKey || e.button === 1);
+    if (!isCtrlOrMiddle || e.button === 2) return;
+    var a = e.target.closest('a');
+    if (a && a.href && !a.href.startsWith('javascript:') && !a.href.startsWith('about:')) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tabbedclient_bg_link) {
+        window.webkit.messageHandlers.tabbedclient_bg_link.postMessage(a.href);
+      }
+    }
+  }, true);
+  ['dragenter', 'dragover'].forEach(function(evtName) {
+    document.addEventListener(evtName, function(e) {
+      if (e.dataTransfer) {
+        var types = e.dataTransfer.types;
+        if (types && (types.includes('Files') || types.includes('text/uri-list') || types.includes('application/x-moz-file'))) {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+        }
+      }
+    }, false);
+  });
+  document.addEventListener('drop', function(e) {
+    if (e.dataTransfer) {
+      var types = e.dataTransfer.types;
+      if (types && (types.includes('Files') || types.includes('text/uri-list') || types.includes('application/x-moz-file'))) {
+        if (!e.defaultPrevented) {
+          e.preventDefault();
+        }
+      }
+    }
+  }, false);
+  document.addEventListener('click', function(e) {
+    var a = e.target.closest('a');
+    if (!a) return;
+    var href = a.getAttribute('href') || a.href || '';
+    var hasDownload = a.hasAttribute('download');
+    var isBlobOrData = href.startsWith('blob:') || href.startsWith('data:');
+    if (hasDownload || isBlobOrData) {
+      var filename = a.getAttribute('download') || a.download || '';
+      if (!filename && isBlobOrData) { filename = 'letoltes'; }
+      if (href.startsWith('blob:')) {
+        e.preventDefault();
+        e.stopPropagation();
+        fetch(href)
+          .then(function(res) {
+            var ct = res.headers.get('content-type') || '';
+            return res.blob().then(function(b) { return { blob: b, contentType: ct }; });
+          })
+          .then(function(info) {
+            var reader = new FileReader();
+            reader.onloadend = function() {
+              if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tabbedclient_blob_download) {
+                window.webkit.messageHandlers.tabbedclient_blob_download.postMessage(JSON.stringify({
+                  filename: filename,
+                  dataUrl: reader.result,
+                  mimeType: info.contentType
+                }));
+              }
+            };
+            reader.readAsDataURL(info.blob);
+          })
+          .catch(function(err) {
+            console.error('[TabbedClient Blob Download Warning]', err);
+          });
+        return;
+      } else if (href.startsWith('data:')) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.tabbedclient_blob_download) {
+          window.webkit.messageHandlers.tabbedclient_blob_download.postMessage(JSON.stringify({
+            filename: filename,
+            dataUrl: href
+          }));
+        }
+        return;
+      }
+    }
+  }, true);
+})();"""
             user_script = WebKit2.UserScript.new(
                 bg_and_dnd_script,
                 WebKit2.UserContentInjectedFrames.ALL_FRAMES,
@@ -2921,12 +3180,17 @@ class TabbedClientWindow(Gtk.Window):
 
         wv = self.tab_webviews.get(tab_id)
         current_title = wv.get_title() if wv else ""
-        if extract_unread_count(current_title, target_tab.get("url", "")) == 0:
-            target_tab["unreadCount"] = 0
+        self._notif_unread_counts[tab_id] = 0
+        self._title_unread_counts[tab_id] = extract_unread_count(current_title, target_tab.get("url", ""))
+        self._recompute_tab_unread(tab_id)
 
         self._ensure_tab_webview(target_tab)
         wv = self.tab_webviews.get(tab_id)
         if wv:
+            try:
+                wv.run_javascript("if (window.__tabbedResetNotifUnread) { window.__tabbedResetNotifUnread(); }", None, None, None)
+            except Exception:
+                pass
             saved_zoom = float(target_tab.get("zoomLevel", 1.0))
             if abs(wv.get_zoom_level() - saved_zoom) > 0.001:
                 wv.set_zoom_level(saved_zoom)

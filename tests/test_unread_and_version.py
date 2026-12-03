@@ -24,31 +24,31 @@ class TestVersionConsistency(unittest.TestCase):
         pkg_path = os.path.join(project_root, "package.json")
         with open(pkg_path, "r", encoding="utf-8") as f:
             pkg = json.load(f)
-        self.assertEqual(pkg.get("version"), "1.21")
+        self.assertEqual(pkg.get("version"), "1.22")
 
         # 2. build_packages.py
-        self.assertEqual(get_project_version(), "1.21")
+        self.assertEqual(get_project_version(), "1.22")
 
         # 3. desktop/tabbedclient.py DEFAULT_CONFIG
-        self.assertEqual(DEFAULT_CONFIG.get("version"), "1.21")
+        self.assertEqual(DEFAULT_CONFIG.get("version"), "1.22")
 
         # 4. data/config.json.template
         tpl_path = os.path.join(project_root, "data", "config.json.template")
         with open(tpl_path, "r", encoding="utf-8") as f:
             tpl = json.load(f)
-        self.assertEqual(tpl.get("version"), "1.21")
+        self.assertEqual(tpl.get("version"), "1.22")
 
         # 5. src-tauri/tauri.conf.json (Tauri v2 szigorú SemVer: MAJOR.MINOR.PATCH)
         tauri_path = os.path.join(project_root, "src-tauri", "tauri.conf.json")
         with open(tauri_path, "r", encoding="utf-8") as f:
             tauri_cfg = json.load(f)
-        self.assertEqual(tauri_cfg.get("version"), "1.21.0")
+        self.assertEqual(tauri_cfg.get("version"), "1.22.0")
 
         # 6. src/welcome.html badge szöveg
         welcome_path = os.path.join(project_root, "src", "welcome.html")
         with open(welcome_path, "r", encoding="utf-8") as f:
             welcome_content = f.read()
-        self.assertIn('>v1.21</span>', welcome_content)
+        self.assertIn('>v1.22</span>', welcome_content)
 
 
 class TestServiceIconResolution(unittest.TestCase):
@@ -115,11 +115,101 @@ class TestUnreadCountExtraction(unittest.TestCase):
         self.assertEqual(extract_unread_count("Beérkező levelek (4) - Gmail", "https://mail.google.com"), 4)
         self.assertEqual(extract_unread_count("Beérkezett üzenetek (2) - Outlook", "https://outlook.live.com"), 2)
 
-        # Cím legvégén lévő csevegő számlálók
+        # Cím legvégén és közben lévő csevegő számlálók, illetve bullet/szavas minták
         self.assertEqual(extract_unread_count("Telegram (5)", "https://web.telegram.org"), 5)
         self.assertEqual(extract_unread_count("Telegram Web (3)", "https://web.telegram.org"), 3)
         self.assertEqual(extract_unread_count("Slack (2)", "https://slack.com"), 2)
         self.assertEqual(extract_unread_count("Discord (8)", "https://discord.com"), 8)
+        self.assertEqual(extract_unread_count("• (2) Messenger", "https://www.messenger.com"), 2)
+        self.assertEqual(extract_unread_count("Google Chat (4) - Dev", "https://chat.google.com"), 4)
+        self.assertEqual(extract_unread_count("Telegram • 3 unread", "https://web.telegram.org"), 3)
+        self.assertEqual(extract_unread_count("2 új üzenet - Messenger", "https://www.messenger.com"), 2)
+
+    def test_linux_dom_and_badge_unread_script_vm(self):
+        """Node VM-ben ellenőrzi a Chat, Calendar, Messenger, Telegram DOM + setAppBadge detektálást."""
+        import subprocess
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        py_path = os.path.join(project_root, "desktop", "tabbedclient.py")
+        with open(py_path, "r", encoding="utf-8") as f:
+            py_src = f.read()
+        m = re.search(r'bg_and_dnd_script = r"""([\s\S]*?)"""', py_src)
+        self.assertIsNotNone(m, "A bg_and_dnd_script blokknak léteznie kell a tabbedclient.py-ban")
+        js_code = m.group(1)
+
+        node_script = """
+const assert = require('assert');
+const vm = require('vm');
+function runCase(url, title, selectorMap, isTop = true) {
+  const sent = [];
+  const win = {
+    location: { href: url },
+    addEventListener: () => {},
+    webkit: { messageHandlers: { tabbedclient_unread: { postMessage: (v) => sent.push(v) } } }
+  };
+  win.top = isTop ? win : { postMessage: () => {} };
+  const nav = {};
+  const doc = {
+    title,
+    readyState: 'complete',
+    documentElement: null,
+    addEventListener: () => {},
+    querySelector: (s) => (selectorMap[s] && selectorMap[s][0]) || null,
+    querySelectorAll: (s) => selectorMap[s] || []
+  };
+  const ctx = vm.createContext({
+    window: win, document: doc, navigator: nav, console,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1,
+    MutationObserver: function() { this.observe = () => {}; }
+  });
+  vm.runInContext(""" + json.dumps(js_code) + """, ctx);
+  win.__tabbedSyncUnread();
+  return { sent, nav, win };
+}
+
+// 1. Iframe ne küldhessen 0-t
+const iframeRes = runCase('https://www.messenger.com', '', {}, false);
+assert.strictEqual(iframeRes.sent.length, 0);
+
+// 2. Google Chat aria-label (Home + DM szekciók dedup)
+const chatRes = runCase('https://chat.google.com/', 'Google Chat', {
+  '[role="navigation"] [aria-label], [role="tablist"] [aria-label]': [
+    { getAttribute: (k) => k === 'aria-label' ? 'Kezdőlap, 3 olvasatlan' : '' },
+    { getAttribute: (k) => k === 'aria-label' ? 'Közvetlen üzenetek, 3 olvasatlan' : '' }
+  ]
+});
+assert.strictEqual(chatRes.sent.pop(), 3);
+
+// 3. Messenger: 'Mark as unread' ne számítson, csak valódi olvasatlan sor
+const msgRes = runCase('https://www.messenger.com/', 'Messenger', {
+  '[role="row"], [role="listitem"], [data-testid="mwthreadlist-item"]': [
+    { getAttribute: () => 'Kiss Péter, Mark as unread', querySelector: () => null },
+    { getAttribute: () => 'Nagy Anna, 1 olvasatlan üzenet', querySelector: () => null },
+    { getAttribute: () => 'Csoport', querySelector: (s) => s.includes('Mark as read') ? {} : null }
+  ]
+});
+assert.strictEqual(msgRes.sent.pop(), 2);
+
+// 4. Telegram: csak a nem némított badge-ek összege
+const tgRes = runCase('https://web.telegram.org/k/', 'Telegram Web', {
+  '.chatlist-chat .dialog-subtitle-badge.unread, .chatlist-chat .badge.unread, .ListItem.Chat .Badge, .ListItem.Chat .ChatBadge, [data-peer-id] .unread': [
+    { className: 'dialog-subtitle-badge unread', textContent: '4', closest: () => ({ className: 'chatlist-chat' }) },
+    { className: 'dialog-subtitle-badge unread is-muted', textContent: '99', closest: () => ({ className: 'chatlist-chat is-muted' }) }
+  ]
+});
+assert.strictEqual(tgRes.sent.pop(), 4);
+
+// 5. Google Calendar: normál dátum 0, aktív emlékeztető dialógus >= 1
+const calZero = runCase('https://calendar.google.com/calendar/u/0/r', 'Google Naptár - 2026. december 3.', {});
+assert.strictEqual(calZero.sent.pop(), 0);
+const calAlert = runCase('https://calendar.google.com/calendar/u/0/r', 'Google Naptár - 2026. december 3.', {
+  '[role="alertdialog"], [aria-label*="reminder" i], [aria-label*="emlékeztető" i], [aria-label*="notification" i], [aria-label*="értesítés" i]': [
+    { className: '', getAttribute: () => 'Emlékeztető: Megbeszélés 10 perc múlva', textContent: 'Megbeszélés' }
+  ]
+});
+assert.strictEqual(calAlert.sent.pop(), 1);
+"""
+        proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Linux DOM unread VM teszt hiba:\n{proc.stderr}\n{proc.stdout}")
 
     def test_no_false_positives(self):
         # Üres vagy szám nélküli címek
